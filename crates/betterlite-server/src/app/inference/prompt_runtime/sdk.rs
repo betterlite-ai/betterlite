@@ -29,6 +29,19 @@ pub(crate) struct SdkPrompts {
     pub(in crate::app::inference) tools: Mutex<Option<Vec<JsonObject>>>,
 }
 
+fn tool_objects(items: &[Json]) -> Vec<JsonObject> {
+    items
+        .iter()
+        .filter_map(|tool| {
+            if let Json::Object(fields) = tool {
+                Some(fields.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn failed(error: PromptRuntimeError) -> PromptManagementError {
     let message = error.to_string();
     PromptManagementError {
@@ -42,21 +55,20 @@ fn failed(error: PromptRuntimeError) -> PromptManagementError {
 impl PromptManagement for SdkPrompts {
     fn seed_cache_control(&self, _request: &CacheSeedRequest<'_>, _params: &mut JsonObject) {}
 
-    fn should_run(&self, id: Option<&str>, params: &JsonObject, tools: Option<&[Json]>) -> bool {
-        let objects = tools.map(|items| {
-            items
-                .iter()
-                .filter_map(|tool| {
-                    if let Json::Object(fields) = tool {
-                        Some(fields.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-        });
+    fn should_run(
+        &self,
+        prompt_id: Option<&str>,
+        non_default_params: &JsonObject,
+        tools: Option<&[Json]>,
+    ) -> bool {
+        let objects = tools.map(tool_objects);
         let stores = self.runtime.vector_stores.store_snapshot();
-        let run = should_run_prompt_hooks(params, id, objects.as_deref(), stores.as_ref());
+        let run = should_run_prompt_hooks(
+            non_default_params,
+            prompt_id,
+            objects.as_deref(),
+            stores.as_ref(),
+        );
         *self.tools.lock().unwrap_or_else(PoisonError::into_inner) = objects;
         run
     }

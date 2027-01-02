@@ -4,7 +4,7 @@ use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use rstest::rstest;
 
-use super::super::{edit::routed_field, provider::ImageProvider};
+use super::super::{edit::routed_field, operations::apply_defaults};
 use super::*;
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::router_completion::tests::install_router;
@@ -725,7 +725,7 @@ fn defaults_by_provider(#[case] model: &str, #[case] edit: bool, #[case] size: O
     let calls = executor(&config);
     let row = calls.deployments.first().unwrap();
     let mut options = ImageParams::new();
-    ImageProvider::apply_defaults(None, row, &mut options, edit);
+    apply_defaults(None, row, &mut options, edit);
     let expected = size.map(|value| Json::Text(value.to_owned()));
     assert_eq!(options.get("size"), expected.as_ref());
 }

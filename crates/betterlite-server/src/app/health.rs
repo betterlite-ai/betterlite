@@ -1,6 +1,6 @@
 use std::future::{Ready, ready};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use axum::Json;
@@ -58,15 +58,16 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
                 _ => Duration::ZERO,
             };
             let deadline = Duration::from_secs(30).saturating_add(allowance);
-            match timeout(deadline, next.run(request)).await {
-                Ok(response) => response,
-                Err(_) => json_error(
-                    StatusCode::REQUEST_TIMEOUT,
-                    "request timed out",
-                    "invalid_request_error",
-                    "408",
-                ),
-            }
+            timeout(deadline, next.run(request))
+                .await
+                .unwrap_or_else(|_elapsed| {
+                    json_error(
+                        StatusCode::REQUEST_TIMEOUT,
+                        "request timed out",
+                        "invalid_request_error",
+                        "408",
+                    )
+                })
         })),
     )
 }
@@ -117,8 +118,9 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
     if !health.background_health_checks || health.health_check_interval <= 0 {
         return ready(Ok(()));
     }
-    let background = &state.health.background;
-    if background.get().is_some() {
+    let slot = &state.health.background;
+    let mut background = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if background.is_some() {
         tracing::warn!(
             "background_health_check_loop_overlap_detected existing_loop_active=true interval_seconds={} max_concurrency={:?} shared={}",
             health.health_check_interval,
@@ -133,7 +135,7 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
             return ready(Err(SharedStateError::Settings(Box::new(source))));
         }
     };
-    background.get_or_init(|| spawn(state, manager));
+    *background = Some(spawn(state, manager));
     ready(Ok(()))
 }
 

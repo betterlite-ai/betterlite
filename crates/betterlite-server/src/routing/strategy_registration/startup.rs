@@ -15,7 +15,7 @@ use betterlite_router::strategy_registration::error::RegistrationError;
 
 use super::adaptive::{config_failures, prepare};
 use super::catalog::{CatalogError, strategy_model};
-use super::gateway_classifiers::secret_reader::secret_deadline;
+use super::gateway_classifiers::secret_reader::{prefetch, secret_deadline};
 use super::{LiveStrategies, catalog_work};
 use crate::state::ServerState;
 
@@ -48,7 +48,7 @@ pub(super) async fn register(
         let deadline = secret_deadline();
         for deployment in &mut declared.markers {
             let result = if let Marker::Complexity(config) = &mut deployment.marker {
-                live.prefetch(config.jev.as_ref(), deadline)
+                prefetch(live, config.jev.as_ref(), deadline)
                     .await
                     .map(|values| config.typesafe = values)
             } else {

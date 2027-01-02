@@ -94,7 +94,7 @@ async fn published(state: &ServerState, count: usize) {
 }
 
 async fn stop(state: &ServerState) {
-    let task = state.health.background.get().unwrap().clone();
+    let task = state.health.background.lock().unwrap().clone().unwrap();
     if !state.shared.shutdown.is_shutting_down() {
         assert!(task.clone().now_or_never().is_none());
     }

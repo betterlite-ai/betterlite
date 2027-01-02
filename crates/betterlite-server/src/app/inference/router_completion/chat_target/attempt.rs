@@ -29,7 +29,7 @@ impl LoggedTarget {
         } else {
             None
         };
-        let Some(handle) = logging.or(own.as_ref().map(|opened| &opened.handle)) else {
+        let Some(handle) = logging.or_else(|| own.as_ref().map(|opened| &opened.handle)) else {
             if routed {
                 return Box::pin(self.dispatch(request, None, attempt)).await;
             }

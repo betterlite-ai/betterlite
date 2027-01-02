@@ -103,10 +103,10 @@ impl GenericCallExecutor for AudioExecutor {
             TRANSCRIPTION => AudioCallType::Transcription,
             other => return Err(GenericError::UnknownCallType(other.to_owned())),
         };
-        let set_up = self.setup(&server, &mut request, call_type, start);
+        let set_up = setup::open(self, &server, &mut request, call_type, start);
         let (picked, exits, logging) = set_up.await?;
         let slot = Mutex::new(logging);
-        let invoked = self.attempt(&server, picked, &slot, call_type, &mut request);
+        let invoked = self.attempt(&server, picked, &slot, (call_type, &mut request));
         let answered = invoked.await;
         let written = slot.into_inner().unwrap_or_else(PoisonError::into_inner);
         match answered {
@@ -130,8 +130,7 @@ impl AudioExecutor {
         state: &ServerState,
         picked: (ChatDeployment, bool),
         logging: &Mutex<LoggingState>,
-        call_type: AudioCallType,
-        request: &mut GenericRequest,
+        (call_type, request): (AudioCallType, &mut GenericRequest),
     ) -> Result<Answer, GenericError> {
         let (mut deployment, shared_base) = picked;
         let index = startup_index(state, &deployment.model_id, &request.args);

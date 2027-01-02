@@ -17,7 +17,7 @@ use std::sync::{Arc, PoisonError};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_logging::alert_batching::alert_delivery::AlertDelivery;
+use betterlite_logging::alert_batching::alert_delivery::{AlertDelivery, WebhookAlertError};
 use betterlite_logging::alert_dispatch::Alert;
 use betterlite_logging::budget_email::event::WebhookEvent;
 use betterlite_logging::hanging_requests::check::AlertingHangingRequestCheck;
@@ -29,6 +29,7 @@ use self::error::AlertRuntimeError;
 use self::options::RuntimeOptions;
 use self::settings::RuntimeSettings;
 use self::update::{RuntimeUpdate, apply_update};
+use self::webhook::BudgetWebhookAlert;
 
 // SlackAlerting as one long-lived value: construction never starts a loop, and updates keep the handles
 pub struct AlertRuntime<D = PooledDelivery> {
@@ -55,6 +56,17 @@ impl<D> AlertRuntime<D>
 where
     D: Delivery + 'static,
 {
+    // SlackAlerting.send_webhook_alert: the event's model_dump_json posted to the runtime's WEBHOOK_URL
+    pub async fn send_webhook_event(
+        &self,
+        event: &WebhookEvent,
+    ) -> Result<bool, WebhookAlertError<D::Error>> {
+        let delivery = &self.inner.delivery;
+        delivery
+            .send_webhook_alert(&BudgetWebhookAlert::from_event(event))
+            .await
+    }
+
     pub(crate) fn with_delivery(
         delivery: D,
         options: RuntimeOptions,

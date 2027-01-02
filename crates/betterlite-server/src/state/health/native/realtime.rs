@@ -51,12 +51,7 @@ pub(super) fn build(
         environment: shared.environment.clone(),
         refresh_enabled: sections.azure_credentials.enable_azure_ad_token_refresh,
     };
-    let timeout = shared
-        .environment
-        .get(CREDENTIAL_TIMEOUT_VARIABLE)
-        .map_or(Ok(None), |text| {
-            number::<f64>(CREDENTIAL_TIMEOUT_VARIABLE, text)
-        })?;
+    let settings = probe_settings(server)?;
     Ok(RealtimeProbe {
         stored: Arc::new(snapshot(&shared.credentials.credential_list())),
         metadata: Arc::clone(catalog),
@@ -66,14 +61,26 @@ pub(super) fn build(
             proxy: Arc::clone(&shared.client.policy),
         }),
         verification: TlsPolicy::resolve(&server.config, &shared.environment, None)?.verification,
-        settings: RealtimeProbeSettings {
-            azure_realtime_protocol: shared
-                .environment
-                .get(AZURE_PROTOCOL_VARIABLE)
-                .filter(|text| !text.is_empty())
-                .cloned(),
-            credential_timeout_seconds: timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
-            max_message_size_bytes: sections.openai_realtime.max_message_size_bytes,
-        },
+        settings,
+    })
+}
+
+fn probe_settings(server: &ServerState) -> Result<RealtimeProbeSettings, BuildError> {
+    let shared = &server.shared;
+    let sections = &server.config.sections;
+    let timeout = shared
+        .environment
+        .get(CREDENTIAL_TIMEOUT_VARIABLE)
+        .map_or(Ok(None), |text| {
+            number::<f64>(CREDENTIAL_TIMEOUT_VARIABLE, text)
+        })?;
+    Ok(RealtimeProbeSettings {
+        azure_realtime_protocol: shared
+            .environment
+            .get(AZURE_PROTOCOL_VARIABLE)
+            .filter(|text| !text.is_empty())
+            .cloned(),
+        credential_timeout_seconds: timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
+        max_message_size_bytes: sections.openai_realtime.max_message_size_bytes,
     })
 }

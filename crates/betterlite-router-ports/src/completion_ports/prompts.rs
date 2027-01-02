@@ -44,7 +44,7 @@ impl From<PromptFailure> for RouterError {
             500 | 502
                 if matches!(
                     error.source.as_ref(),
-                    PromptRuntimeError::Compile(PromptOrchestrationError::Compile {
+                    PromptRuntimeError::Compile(failure) if matches!(failure.as_ref(), PromptOrchestrationError::Compile {
                         source: BackendError::GitLab(_)
                             | BackendError::Generic(_)
                             | BackendError::Dotprompt(_),

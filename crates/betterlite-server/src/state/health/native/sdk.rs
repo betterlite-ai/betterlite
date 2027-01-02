@@ -54,8 +54,8 @@ fn arguments(name: &str, call: ProbeCall) -> GenericRequest {
     }
 }
 
-fn set_key(args: &mut JsonObject, key: Option<&SecretString>) {
-    if let Some(key) = key {
+fn set_key(args: &mut JsonObject, supplied: Option<&SecretString>) {
+    if let Some(key) = supplied {
         args.insert(
             "api_key".to_owned(),
             Json::Text(key.expose_secret().to_owned()),

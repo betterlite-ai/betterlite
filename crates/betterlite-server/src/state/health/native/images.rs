@@ -24,40 +24,38 @@ use super::{json_reply, status_failure, unclassified};
 
 mod tests;
 
-impl SdkProbes {
-    async fn image_probe(
-        &self,
-        fields: &JsonObject,
-        key: Option<&SecretString>,
-        edit: Option<(&str, ImageEditFiles<'_>)>,
-    ) -> Result<HealthProbeReply, HealthProbeError> {
-        let server = self.server()?;
-        let chat = server.chat_calls().map_err(unclassified)?;
-        let deployment = Client::over_calls(&server, chat)
-            .deployment(&ProviderLookup {
-                model: text(fields, "model")
-                    .ok_or_else(|| unclassified(field_error("model", "text")))?,
-                api_key: key,
-                api_base: text(fields, "api_base"),
-                custom_llm_provider: text(fields, "custom_llm_provider"),
-            })
-            .map_err(unclassified)?;
-        let calls = router_calls(&server).map_err(unclassified)?;
-        let provider = &calls.images.provider;
-        let result = if let Some((prompt, files)) = edit {
-            provider
-                .calls
-                .edit(deployment, Some(prompt), files, fields)
-                .await
-                .map(|response| response.body)
-        } else {
-            let transport = RecordingClient::from(provider.calls.as_ref());
-            Box::pin(provider.send(&deployment, fields, None, transport)).await
-        };
-        result
-            .map(|body| json_reply(&body))
-            .map_err(|error| status_failure(error.status, DispatchError::from(error)))
-    }
+async fn image_probe(
+    probes: &SdkProbes,
+    fields: &JsonObject,
+    key: Option<&SecretString>,
+    edit: Option<(&str, ImageEditFiles<'_>)>,
+) -> Result<HealthProbeReply, HealthProbeError> {
+    let server = probes.server()?;
+    let chat = server.chat_calls().map_err(unclassified)?;
+    let deployment = Client::over_calls(&server, chat)
+        .deployment(&ProviderLookup {
+            model: text(fields, "model")
+                .ok_or_else(|| unclassified(field_error("model", "text")))?,
+            api_key: key,
+            api_base: text(fields, "api_base"),
+            custom_llm_provider: text(fields, "custom_llm_provider"),
+        })
+        .map_err(unclassified)?;
+    let calls = router_calls(&server).map_err(unclassified)?;
+    let provider = &calls.images.provider;
+    let result = if let Some((prompt, files)) = edit {
+        provider
+            .calls
+            .edit(deployment, Some(prompt), files, fields)
+            .await
+            .map(|response| response.body)
+    } else {
+        let transport = RecordingClient::from(provider.calls.as_ref());
+        Box::pin(provider.send(&deployment, fields, None, transport)).await
+    };
+    result
+        .map(|body| json_reply(&body))
+        .map_err(|error| status_failure(error.status, DispatchError::from(error)))
 }
 
 #[async_trait]
@@ -66,8 +64,7 @@ impl ImageGenerationProbeCall for SdkProbes {
         if text(&call.parameters, "prompt").is_none() {
             return Err(unclassified(field_error("prompt", "text")));
         }
-        self.image_probe(&call.parameters, call.api_key.as_ref(), None)
-            .await
+        image_probe(self, &call.parameters, call.api_key.as_ref(), None).await
     }
 }
 
@@ -82,7 +79,8 @@ impl ImageEditProbeCall for SdkProbes {
             image: Some(&uploads),
             mask: None,
         };
-        self.image_probe(
+        image_probe(
+            self,
             &call.parameters,
             call.api_key.as_ref(),
             Some((call.prompt, files)),

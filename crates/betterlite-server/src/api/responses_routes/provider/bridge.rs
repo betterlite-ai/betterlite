@@ -187,8 +187,7 @@ impl AsyncResponsesOperation for ResponsesBridge {
             state: &mut logging,
             env: &env,
         };
-        let created = bridge
-            .invoke(&placed_call, &mut log)
+        let created = Box::pin(bridge.invoke(&placed_call, &mut log))
             .await
             .map_err(BridgedError::Create)?;
         let live = match created {

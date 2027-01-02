@@ -6,20 +6,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::transcription_http::config::{ClientRequest, ClientSource};
 
-use super::super::support::lend;
 use super::ServerTranscription;
-use super::error::DispatchFailure;
-
-impl ServerTranscription<'_> {
-    pub(super) fn lent(&self) -> Result<LoggingState, DispatchFailure> {
-        lend(&self.state.executor.redactor, self.logging).map_err(|error| {
-            DispatchFailure::Provider {
-                status: None,
-                message: error.to_string(),
-            }
-        })
-    }
-}
 
 impl ClientSource for ServerTranscription<'_> {
     type Client = ProxiedClient;

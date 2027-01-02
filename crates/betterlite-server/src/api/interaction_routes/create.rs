@@ -42,7 +42,7 @@ pub(crate) struct Creation {
 }
 
 impl Creation {
-    pub(crate) fn endpoint(&mut self) -> InteractionEndpoint {
+    pub(crate) const fn endpoint(&mut self) -> InteractionEndpoint {
         InteractionEndpoint {
             api_base: self.api_base.take(),
             api_key: self.api_key.take(),

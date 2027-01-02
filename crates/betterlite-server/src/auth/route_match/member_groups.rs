@@ -54,14 +54,14 @@ impl TeamStore for Groups {
         self.teams.find_team(team_id, use_writer).await
     }
 
-    async fn find_by_alias(&self, alias: &str) -> StoreAnswer<Vec<JsonData>> {
-        self.teams.find_by_alias(alias).await
+    async fn find_by_alias(&self, team_alias: &str) -> StoreAnswer<Vec<JsonData>> {
+        self.teams.find_by_alias(team_alias).await
     }
 
-    async fn find_access_group(&self, id: &str, _use_writer: bool) -> StoredRow {
+    async fn find_access_group(&self, access_group_id: &str, _use_writer: bool) -> StoredRow {
         let (reply, result) = oneshot::channel();
         let miss = Miss {
-            id: id.to_owned(),
+            id: access_group_id.to_owned(),
             reply,
         };
         let unavailable =

@@ -26,6 +26,7 @@ mod tests;
 pub(crate) mod text_executors;
 pub(crate) mod upload_handoff;
 mod vector;
+mod video;
 pub(crate) mod websocket_executors;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector::VectorAdapter};
@@ -39,16 +40,13 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_container::{container_executors, sdk::ContainerSdk};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_generic::ports::GenericDeployments;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
-use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
 use self::assistants::AssistantAdapter;
@@ -201,12 +199,12 @@ fn assemble(
     })
 }
 
-fn unwrapped_executors(
-    state: &ServerState,
-) -> Result<(Arc<dyn ContainerSdk>, Arc<ServerDecisions>, CallExecutors), RouterCallsError> {
+type Unwrapped = (Arc<dyn ContainerSdk>, Arc<ServerDecisions>, CallExecutors);
+
+fn unwrapped_executors(state: &ServerState) -> Result<Unwrapped, RouterCallsError> {
     let containers = container_sdk(state);
     let mut unwrapped = container_executors(&containers);
-    unwrapped.extend(video_executors(video_client(state)?.entries()));
+    unwrapped.extend(video_executors(video::client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     unwrapped.extend(decisions_executors(&decisions));
     Ok((containers, decisions, unwrapped))
@@ -288,26 +286,6 @@ fn single_and_table(
         engine: Arc::clone(&types.generic),
     });
     Ok((single, table, deployments))
-}
-
-fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
-    let sections = &state.config.sections;
-    let shared = &state.shared;
-    let mut catalog = CatalogTables::new(Arc::clone(&shared.model_cost));
-    catalog.environment.clone_from(&shared.environment);
-    let pool = Pool::new(&state.config, &shared.environment, &shared.client, None)
-        .map_err(RouterCallsError::Videos)?;
-    Ok(VideoClient {
-        pool,
-        clock: Box::new(SessionClock::start()),
-        ids: Box::new(SessionIds),
-        catalog,
-        redactor: Arc::clone(&state.redactor),
-        timeout_seconds: sections.routing_timeouts.global.seconds,
-        python_router: false,
-        drop_params: sections.drop_params.policy.global_drop_params,
-        settings: sections.resource_sdk_settings.clone(),
-    })
 }
 
 pub(super) fn call_source(executor: &Arc<ChatExecutor>) -> CallSource {

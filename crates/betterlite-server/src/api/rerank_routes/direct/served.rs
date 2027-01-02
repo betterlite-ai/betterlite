@@ -36,116 +36,117 @@ pub(super) struct Opened<'call> {
     replayed: Option<(String, DateTime<FixedOffset>)>,
 }
 
-impl DirectRerank {
-    // function_setup raises before the provider call when it cannot build the object, and so does the metadata step's token counter
-    pub(super) async fn opened<'call>(
-        &'call self,
-        model: &'call str,
-        request: &'call RequestMap,
-    ) -> Result<(Opened<'call>, LoggingState), RerankException> {
-        let start = self.clock.now();
-        let built = self
-            .metadata
-            .get_or_try_init(|| async { router_metadata(&self.server) });
-        let metadata = built
-            .await
-            .map_err(|error| logging_failure(model, &error))?;
-        let server = Arc::downgrade(&self.server);
-        let opened = OwnCall::open(&self.own, &server, request, OwnRoute::Rerank, start).await;
-        let (own, state) = opened.map_err(|error| logging_failure(model, &error))?;
-        let call = Opened {
-            metadata,
-            own,
-            model,
-            request,
-            start,
-            replayed: None,
-        };
-        Ok((call, state))
-    }
+// function_setup raises before the provider call when it cannot build the object, and so does the metadata step's token counter
+pub(super) async fn opened<'call>(
+    direct: &'call DirectRerank,
+    model: &'call str,
+    request: &'call RequestMap,
+) -> Result<(Opened<'call>, LoggingState), RerankException> {
+    let start = direct.clock.now();
+    let built = direct
+        .metadata
+        .get_or_try_init(|| async { router_metadata(&direct.server) });
+    let metadata = built
+        .await
+        .map_err(|error| logging_failure(model, &error))?;
+    let server = Arc::downgrade(&direct.server);
+    let opened = OwnCall::open(&direct.own, &server, request, OwnRoute::Rerank, start).await;
+    let (own, state) = opened.map_err(|error| logging_failure(model, &error))?;
+    let call = Opened {
+        metadata,
+        own,
+        model,
+        request,
+        start,
+        replayed: None,
+    };
+    Ok((call, state))
+}
 
-    pub(super) async fn served(
-        &self,
-        call: Opened<'_>,
-        handle: LoggingHandle,
-        response: &mut RerankResponse,
-        handed: Option<&LoggingHandle>,
-    ) -> Result<(), RerankException> {
-        let end = self.clock.now();
-        let (stamped, callback_end) = call
-            .replayed
-            .as_ref()
-            .map_or((call.model, end), |(model, hit)| (model.as_str(), *hit));
-        let live = self.live_base(stamped, call.request).await;
-        stamp_deployment(response, &self.api_base, stamped, call.request, live);
-        let update = MetadataUpdate {
-            logging: Some(handed.unwrap_or(&handle)),
-            call_type: ARERANK,
-            model: Some(stamped),
-            request: call.request,
-            times: CallTimes {
-                start: call.start,
-                end,
-            },
-            answer: None,
-        };
-        let failed = |error: CallError| logging_failure(call.model, &error);
-        let mut body = answer_body(response).map_err(failed)?;
-        update_answer(call.metadata, &mut body, update).await;
-        if let Json::Object(fields) = &body
-            && let Some(Json::Object(hidden)) = fields.get(HIDDEN_PARAMS)
-        {
-            response.hidden_params = hidden.clone().into_iter().collect();
-        }
-        call.own
-            .logging
-            .served(&handle, SuccessResult::Typed(body), callback_end);
-        Ok(())
+pub(super) async fn finish(
+    direct: &DirectRerank,
+    call: Opened<'_>,
+    handle: LoggingHandle,
+    response: &mut RerankResponse,
+    handed: Option<&LoggingHandle>,
+) -> Result<(), RerankException> {
+    let end = direct.clock.now();
+    let (stamped, callback_end) = call
+        .replayed
+        .as_ref()
+        .map_or((call.model, end), |(model, hit)| (model.as_str(), *hit));
+    let live = live_base(direct, stamped, call.request).await;
+    stamp_deployment(response, &direct.api_base, stamped, call.request, live);
+    let update = MetadataUpdate {
+        logging: Some(handed.unwrap_or(&handle)),
+        call_type: ARERANK,
+        model: Some(stamped),
+        request: call.request,
+        times: CallTimes {
+            start: call.start,
+            end,
+        },
+        answer: None,
+    };
+    let failed = |error: CallError| logging_failure(call.model, &error);
+    let mut body = answer_body(response).map_err(failed)?;
+    update_answer(call.metadata, &mut body, update).await;
+    if let Json::Object(fields) = &body
+        && let Some(Json::Object(hidden)) = fields.get(HIDDEN_PARAMS)
+    {
+        response.hidden_params = hidden.clone().into_iter().collect();
     }
+    call.own
+        .logging
+        .served(&handle, SuccessResult::Typed(body), callback_end);
+    Ok(())
+}
 
-    async fn live_base(&self, model: &str, request: &RequestMap) -> Option<String> {
-        if ["api_base", "base_url"]
-            .iter()
-            .any(|key| request.get(*key).and_then(as_text).is_some())
-        {
-            return None;
-        }
-        resolved(&self.tables, model, request).await.ok()?.api_base
+async fn live_base(direct: &DirectRerank, model: &str, request: &RequestMap) -> Option<String> {
+    if ["api_base", "base_url"]
+        .iter()
+        .any(|key| request.get(*key).and_then(as_text).is_some())
+    {
+        return None;
     }
+    resolved(&direct.tables, model, request)
+        .await
+        .ok()?
+        .api_base
+}
 
-    pub(super) async fn looked_up(
-        &self,
-        cache: Option<&mut CacheAttempt>,
-        lent: &LoggingHandle,
-        call: &mut Opened<'_>,
-    ) -> Option<Result<RerankResponse, RerankException>> {
-        let lookup = cache?;
-        // The cache's default hit logger copies the raw base before provider resolution can fail.
-        lookup.logging = None;
-        let started = self.clock.monotonic();
-        let Found::Hit { answer, cache_key } = lookup.found().await else {
-            return None;
-        };
-        let end = self.clock.now();
-        let read = self.clock.monotonic().saturating_sub(started);
-        let (mut response, original) = hit_response(answer, cache_key)?;
-        let identity = match resolved(&self.tables, call.model, call.request).await {
-            Ok(identity) => identity,
-            Err(error) => {
-                let redactor = &self.server.executor.redactor;
-                return Some(Err(lookup_failure(redactor, &error, call.model, "")));
-            }
-        };
-        if let Err(error) = record_hit(lookup, lent, &identity, read, &original) {
-            tracing::warn!(%error, "the cached rerank context could not be recorded");
-            return None;
+pub(super) async fn looked_up(
+    direct: &DirectRerank,
+    cache: Option<&mut CacheAttempt>,
+    lent: &LoggingHandle,
+    call: &mut Opened<'_>,
+) -> Option<Result<RerankResponse, RerankException>> {
+    let lookup = cache?;
+    // The cache's default hit logger copies the raw base before provider resolution can fail.
+    lookup.logging = None;
+    let started = direct.clock.monotonic();
+    let Found::Hit { answer, cache_key } = lookup.found().await else {
+        return None;
+    };
+    let end = direct.clock.now();
+    let read = direct.clock.monotonic().saturating_sub(started);
+    let (mut response, original) = hit_response(answer, cache_key)?;
+    let identity = match resolved(&direct.tables, call.model, call.request).await {
+        Ok(identity) => identity,
+        Err(error) => {
+            let redactor = &direct.server.executor.redactor;
+            return Some(Err(lookup_failure(redactor, &error, call.model, "")));
         }
-        call.replayed = Some((identity.model, end));
-        let hidden = &mut response.hidden_params;
-        hidden.insert("cache_hit".to_owned(), Json::Bool(true));
-        hidden.remove("_response_ms");
-        Some(Ok(response))
+    };
+    if let Err(error) = record_hit(lookup, lent, &identity, read, &original) {
+        tracing::warn!(%error, "the cached rerank context could not be recorded");
+        return None;
     }
+    call.replayed = Some((identity.model, end));
+    let hidden = &mut response.hidden_params;
+    hidden.insert("cache_hit".to_owned(), Json::Bool(true));
+    hidden.remove("_response_ms");
+    Some(Ok(response))
 }
 
 fn record_hit(

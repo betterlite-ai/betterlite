@@ -89,10 +89,12 @@ impl ReadCall<'_> {
             return;
         };
         let callbacks = Arc::clone(&self.pending.exit.handler);
-        match snapshot(callbacks, &self.logging.state, &self.state.server.redactor) {
-            Some(copy) => self.pending.exit.log_full_reply(&copy, reply),
-            None => tracing::error!("could not isolate the read's success log"),
-        }
+        let Some(copy) = snapshot(callbacks, &self.logging.state, &self.state.server.redactor)
+        else {
+            tracing::error!("could not isolate the read's success log");
+            return;
+        };
+        self.pending.exit.log_full_reply(&copy, reply);
     }
 }
 
@@ -200,7 +202,7 @@ async fn post_call(
         .map_err(|error| LlmApiFailure::from((500_u16, JsonValue::String(error.to_string()))))?;
     let logging = Arc::as_ref(&read.logging.state);
     let hooks = &read.state.hooks;
-    let hooked = hooks.post_success(&mut read.data, read.auth, sent, hidden, Some(logging));
+    let hooked = hooks.post_success(&mut read.data, read.auth, (sent, hidden), Some(logging));
     let answered = hooked.await?;
     let mut held = logging.lock().unwrap_or_else(PoisonError::into_inner);
     record_served_output_texts(&mut held, served_text(&answered));

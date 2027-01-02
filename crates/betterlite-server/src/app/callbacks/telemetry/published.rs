@@ -150,14 +150,15 @@ fn publish(
 pub(crate) fn start(state: &ServerState) {
     let slot = &state.callback_loggers;
     let Ok(built) = &slot.runtime else { return };
-    let selection = if let Some(runtime) = built {
-        publish(state, runtime)
-    } else {
-        slot.management
-            .as_ref()
-            .zip(slot.existing("otel"))
-            .map(|(legacy, logger)| (Mode::Legacy(Arc::clone(legacy)), logger))
-    };
+    let selection = built.as_ref().map_or_else(
+        || {
+            slot.management
+                .as_ref()
+                .zip(slot.existing("otel"))
+                .map(|(legacy, logger)| (Mode::Legacy(Arc::clone(legacy)), logger))
+        },
+        |runtime| publish(state, runtime),
+    );
     let Some(selected) = selection else { return };
     let (mode, callback) = selected;
     let configured = &state.config.sections.callback_settings.callbacks;

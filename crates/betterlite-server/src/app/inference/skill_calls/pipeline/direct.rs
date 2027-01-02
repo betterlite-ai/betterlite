@@ -38,13 +38,13 @@ pub(super) struct SkillDirect {
 
 fn provider_failure(failure: SkillFailure) -> MessagesCallError {
     let headers = failure.headers.0;
-    match class_failure(&failure.error.class) {
-        MessagesCallError::Call(mut call) if !headers.is_empty() => {
-            call.provider_headers = Some(Box::new(headers.into_iter().collect()));
-            MessagesCallError::Call(call)
-        }
-        other => other,
+    let mut error = class_failure(&failure.error.class);
+    if !headers.is_empty()
+        && let MessagesCallError::Call(call) = &mut error
+    {
+        call.provider_headers = Some(Box::new(headers.into_iter().collect()));
     }
+    error
 }
 
 impl SkillDirect {

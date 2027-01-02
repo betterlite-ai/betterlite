@@ -15,8 +15,7 @@ pub(crate) trait ImageHooks: Send + Sync {
         &self,
         data: &mut JsonMap,
         key: &UserAPIKeyAuth,
-        body: JsonValue,
-        hidden: &mut JsonMap,
+        reply: (JsonValue, &mut JsonMap),
         logging: Option<&Logging>,
     ) -> Result<JsonValue, ProxyHookError>;
 

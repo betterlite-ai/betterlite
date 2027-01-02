@@ -234,13 +234,13 @@ impl<'db> Members<'db> {
 
 impl Fields {
     fn request(&self) -> MemberRouterWriteRequest<'_> {
-        match &self.existing {
-            Some(existing) => MemberRouterWriteRequest::Update {
+        self.existing.as_ref().map_or(
+            MemberRouterWriteRequest::Create(&self.submitted),
+            |existing| MemberRouterWriteRequest::Update {
                 patch: &self.submitted,
                 existing: &existing.dump,
             },
-            None => MemberRouterWriteRequest::Create(&self.submitted),
-        }
+        )
     }
 }
 

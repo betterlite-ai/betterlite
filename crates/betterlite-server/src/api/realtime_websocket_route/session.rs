@@ -20,8 +20,9 @@ use betterlite_core::api::realtime_websocket_route::{Cleanup, Failure, Query};
 use betterlite_openai::openai_base_config::Object;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
-use std::sync::{Arc, Mutex as StateLock, OnceLock};
+use std::sync::{Arc, Mutex as StateLock};
 use tokio::sync::Mutex;
+use tokio::sync::OnceCell;
 
 pub(super) struct Session {
     pub(super) routes: Arc<Routes>,
@@ -126,7 +127,7 @@ impl Session {
             query,
             client_sent_beta: client_wants_beta(&client.handle.scope),
             bedrock_scope: Arc::default(),
-            gone: OnceLock::new(),
+            gone: OnceCell::new(),
         };
         let logging = Arc::new(StateLock::new(output.logging));
         let walk = websocket(server, key, output.data, Arc::clone(&logging), attempt);

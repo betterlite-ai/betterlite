@@ -1,3 +1,4 @@
+use crate::app::inference::google_interactions::headers::response_headers;
 mod tests;
 
 use std::sync::Arc;
@@ -100,7 +101,7 @@ impl GenericCallExecutor for Executor {
             .await
             .map_err(|failure| {
                 let error = GenericError::from(failure.class());
-                match failure.response_headers() {
+                match response_headers(&failure) {
                     Some(headers) => error.with_response_headers(headers),
                     None => error,
                 }

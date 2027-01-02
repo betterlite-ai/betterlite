@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::TryFromFloatSecsError;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -8,7 +7,6 @@ use betterlite_core::api::interactions::get::error::InteractionGetFailureError;
 use betterlite_core::api::interactions::lifecycle::error::InteractionLifecycleFailure;
 use betterlite_core::api::interactions::utils::selection::InteractionConfigs;
 use betterlite_error::error::ErrorClass;
-use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_interactions::poll_settings::PollSettingsError;
 use betterlite_logging::logging_interactions::completion::BillingError;
 use betterlite_models::model_registration::JsonObject;
@@ -20,7 +18,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use super::Resources;
 use crate::api::responses_routes::provider::bridge::ResponsesBridge;
 use crate::app::inference::sdk_hooks::messages::status_class;
 
@@ -82,13 +79,4 @@ pub(crate) struct Item {
     pub(crate) timeout: Option<f64>,
     #[serde(flatten)]
     pub(crate) kwargs: JsonObject,
-}
-
-impl Resources {
-    pub(crate) fn clients(&self) -> HttpClients {
-        HttpClients::new(
-            self.tls.clone(),
-            Arc::clone(&self.server.shared.client.policy),
-        )
-    }
 }

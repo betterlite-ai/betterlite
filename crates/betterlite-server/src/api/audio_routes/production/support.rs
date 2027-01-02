@@ -254,3 +254,12 @@ impl<Context: AudioContext> ProductionCalls<Context> {
         Ok((provider, row))
     }
 }
+
+pub(super) fn speech_log(
+    redactor: &Redactor,
+    slot: &Mutex<LoggingState>,
+) -> Result<LoggingState, AudioFailure> {
+    lend(redactor, slot).map_err(|error| {
+        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    })
+}

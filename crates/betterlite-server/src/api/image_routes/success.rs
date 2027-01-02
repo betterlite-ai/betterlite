@@ -26,7 +26,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::edit::Uploads;
-use super::provider::{EDIT, GENERATE, ImageProvider, RAW_PROMPT};
+use super::operations::{deployment_slot, studio_edit_cost};
+use super::provider::{EDIT, GENERATE, RAW_PROMPT};
 use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::response_tail::{finish_body, header_cost, header_input, header_view};
 use crate::api::vector_file_routes::failure::detail_response;
@@ -181,7 +182,7 @@ async fn complete(
     let reply = JsonValue::Object(body);
     let key = &incoming.auth;
     let logging = answer.logging.as_ref().map(|log| &log.state);
-    let post = hooks.post_call_hook(&mut answer.data, key, reply, &mut hidden, logging);
+    let post = hooks.post_call_hook(&mut answer.data, key, (reply, &mut hidden), logging);
     let mut final_body = post.await?;
     if let Some(guard) = &mut answer.settle {
         guard.settled = true;
@@ -213,7 +214,7 @@ pub(super) async fn deployment_cost(
     params: ImageParams,
 ) -> Option<Json> {
     let (provider, model) = deployment.litellm_model.split_once('/')?;
-    let slot = ImageProvider::deployment_slot(server, deployment)?;
+    let slot = deployment_slot(server, deployment)?;
     let hidden = IndexMap::from([(
         CUSTOM_LLM_PROVIDER.to_owned(),
         Json::Text(provider.to_owned()),
@@ -232,9 +233,7 @@ pub(super) async fn deployment_cost(
     bill.body = Some(reply);
     let amount = match (provider, call_type) {
         ("openrouter", _) => calculate(server, slot, bill).await?.amount,
-        ("gemini", CallType::AimageEdit) => {
-            ImageProvider::studio_edit_cost(server, slot, model, &bill)?
-        }
+        ("gemini", CallType::AimageEdit) => studio_edit_cost(server, slot, model, &bill)?,
         _other => return None,
     };
     Some(decimal_json(amount))

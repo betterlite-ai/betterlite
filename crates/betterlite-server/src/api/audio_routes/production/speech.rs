@@ -10,7 +10,7 @@ use betterlite_core::api::runway::tasks::poll::TaskTransport;
 use betterlite_core::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use betterlite_core::api::speech_call::call::SpeechCall;
 use betterlite_core::api::speech_call::service::SpeechDispatch;
-use betterlite_core::api::speech_call_plan::{AsyncSpeech, SpeechReturn};
+use betterlite_core::api::speech_call_plan::AsyncSpeech;
 use betterlite_core::api::speech_providers::SpeechInvocation;
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
 use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperations, SpeechClients};
@@ -32,7 +32,7 @@ use super::super::calls::{
 };
 use super::gemini::GeminiCompletions;
 use super::provider_error::{client_failure, provider_failure};
-use super::support::{Routing, build_client, lend, task_client};
+use super::support::{Routing, build_client, speech_log, task_client};
 use super::{ProviderCall, openai};
 use crate::server::chat_setup::custom_providers;
 use crate::state::ServerState;
@@ -52,22 +52,19 @@ where
     let names = custom_providers(&state.config);
     let mut context = routing.context(&snapshot.catalog);
     context.custom_providers = &names;
-    let env = context.environment;
-    let target = route.submission;
+    let (env, target) = (context.environment, route.submission);
     let (timeout, versions) = call.prepare_submission(state, deployment, provider.index, target)?;
     let submission = Submission::resolve(state, provider.index, env, timeout)?;
     let request = request(call, &deployment.litellm_model, route, timeout.0)?;
     let selected = target.map(|_| deployment.model_id.as_str());
+    let shared = submission.shared_client(state, selected).await?;
+    let (tasks, shared_poll) = submission
+        .task_clients(state, env, versions.is_some(), route.poll_base)
+        .await?;
     let clients = SpeechClients {
-        shared: &submission.shared_client(state, selected).await?,
-        tasks: &match versions {
-            Some(_) => task_client(state, env, None).await?,
-            None => state.shared.client.clone(),
-        },
-        shared_poll: match route.poll_base {
-            Some(base) => Some((base, task_client(state, env, Some(&submission.tls)).await?)),
-            None => None,
-        },
+        shared: &shared,
+        tasks: &tasks,
+        shared_poll,
         deployment: selected,
         httpx: submission.httpx,
         runway_versions: versions.as_deref().unwrap_or_default(),
@@ -123,9 +120,7 @@ where
         operations: &operations,
     };
     let redactor = &state.executor.redactor;
-    let mut lent = lend(redactor, leg.logging).map_err(|error| {
-        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-    })?;
+    let mut lent = speech_log(redactor, leg.logging)?;
     let answered = if leg.submission.is_none() {
         let response = dispatch.speech(&request, &mut lent, redactor).await;
         response.map_err(failure)
@@ -138,11 +133,7 @@ where
         let context_state = Mutex::new(lent);
         let result = service.aspeech(request, &context_state).await;
         lent = context_state.into_inner();
-        match result.map_err(|error| provider_failure(&error, redactor)) {
-            Ok(SpeechReturn::Finished(audio)) => Ok(audio),
-            Ok(SpeechReturn::Coroutine(pending)) => pending.await.map_err(client_failure),
-            Err(error) => Err(error),
-        }
+        answer::submitted(result.map_err(|error| provider_failure(&error, redactor))).await
     };
     *leg.logging.lock().unwrap_or_else(PoisonError::into_inner) = lent;
     answered
@@ -190,6 +181,8 @@ fn request(
     })
 }
 
+type PollClient<'base> = (&'base str, ProxiedClient);
+
 struct Submission {
     tls: TlsPolicy,
     limits: TransportLimits,
@@ -198,6 +191,25 @@ struct Submission {
 }
 
 impl Submission {
+    async fn task_clients<'base>(
+        &self,
+        state: &ServerState,
+        env: &BTreeMap<String, String>,
+        versioned: bool,
+        base: Option<&'base str>,
+    ) -> Result<(ProxiedClient, Option<PollClient<'base>>), AudioFailure> {
+        let tasks = if versioned {
+            task_client(state, env, None).await?
+        } else {
+            state.shared.client.clone()
+        };
+        let poll = match base {
+            Some(url) => Some((url, task_client(state, env, Some(&self.tls)).await?)),
+            None => None,
+        };
+        Ok((tasks, poll))
+    }
+
     fn resolve(
         state: &ServerState,
         index: Option<usize>,

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
@@ -9,11 +9,9 @@ use betterlite_config::sections::adaptive_classification::Raw;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::strategy_registration::Release;
-use betterlite_router::strategy_registration::declarations::Declarations;
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::StrategyKey;
 use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
@@ -21,8 +19,8 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use super::gateway_classifiers::secret_reader::EditSecrets;
-use super::{LiveStrategies, adaptive::prepare, participation::participates};
+use super::LiveStrategies;
+pub use super::gateway_classifiers::secret_reader::Admission;
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 
@@ -233,68 +231,5 @@ pub fn release(live: &Arc<LiveStrategies>, spec: &DeploymentSpec) {
     }
     if !retired.tasks.is_empty() {
         let _drain = live.tasks.spawn_on(retired.drained(), &live.runtime);
-    }
-}
-
-// Each edit has its own admission so the deferred pass sees the same resolved declarations.
-#[derive(Default)]
-pub struct Admission {
-    staged: Mutex<Option<Declarations>>,
-    pub(super) secrets: EditSecrets,
-}
-
-impl Admission {
-    pub fn admit(
-        &self,
-        live: &LiveStrategies,
-        published: &DeploymentCatalog,
-        spec: &DeploymentSpec,
-    ) -> Result<(), CatalogError> {
-        if strategy_model(spec).is_none() {
-            return Ok(());
-        }
-        // CatalogUpdater removes only the indexed predecessor and appends the candidate, even on restore.
-        let replaced = spec.id().and_then(|id| published.id_index.get(id));
-        let indexed = published.models.iter().enumerate();
-        let rows = indexed
-            .filter(|(index, _)| Some(index) != replaced)
-            .chain([(replaced.copied().unwrap_or(published.models.len()), spec)]);
-        let current = live.registration.published.load_full();
-        let active = participates(published, spec, replaced).then_some(&current.adaptive);
-        let mut declared = prepare(rows, active)?.checked()?;
-        let Some(candidate) = declared.markers.last_mut() else {
-            return Ok(());
-        };
-        let previous = replaced.and_then(|index| published.models.get(*index));
-        self.secrets
-            .apply(&mut candidate.marker, previous == Some(spec))?;
-        drop(live.registration.upsert(None, candidate, &declared.facts)?);
-        *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = active.and(Some(declared));
-        Ok(())
-    }
-
-    pub fn finalize(
-        &self,
-        live: &Arc<LiveStrategies>,
-        catalog: &DeploymentCatalog,
-    ) -> Result<(), CatalogError> {
-        let mut slot = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        let staged = slot.take();
-        drop(slot);
-        let before = live.registration.published.load_full();
-        let declared = match staged {
-            Some(prepared) => prepared,
-            // An ordinary deployment replacing an adaptive one also triggers this pass.
-            None => prepare((0_usize..).zip(&catalog.models), Some(&before.adaptive))?.checked()?,
-        };
-        live.registration
-            .finalize_adaptive(&declared.markers, &declared.facts)?;
-        let after = live.registration.published.load_full();
-        if after.adaptive.entries.values().flatten().count()
-            > before.adaptive.entries.values().flatten().count()
-        {
-            live.schedule_load();
-        }
-        Ok(())
     }
 }

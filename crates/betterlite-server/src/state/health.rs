@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use axum::{Extension, Router};
@@ -37,8 +37,8 @@ pub struct HealthSlot {
     pub(crate) shared_status: Result<Router, EnvError>,
     pub(crate) tasks: TaskTracker,
     pub(crate) results: Arc<HealthResultsCache>,
-    pub(crate) background: OnceLock<BackgroundTask>,
-    probes: OnceLock<(Arc<native::Provider>, LiveHealth)>,
+    pub(crate) background: Mutex<Option<BackgroundTask>>,
+    probes: Mutex<Option<(Arc<native::Provider>, LiveHealth)>>,
 }
 
 impl HealthSlot {
@@ -49,8 +49,8 @@ impl HealthSlot {
                 .map_err(|SharedHealthSettingsError::Environment(source)| source),
             tasks: shared.http.tracker.clone(),
             results: Arc::new(HealthResultsCache::default()),
-            background: OnceLock::new(),
-            probes: OnceLock::new(),
+            background: Mutex::default(),
+            probes: Mutex::default(),
         }
     }
 
@@ -79,7 +79,7 @@ pub(crate) fn background_probe(
         tasks: server.health.tasks.clone(),
         deadline_seconds: SAVE_DEADLINE.as_secs_f64(),
     };
-    let deployments = RouterDeployments { cycle, live };
+    let deployments = RouterDeployments { live, cycle };
     (probe, deployments)
 }
 

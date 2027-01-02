@@ -195,14 +195,14 @@ async fn process(
     operation: Operation,
     key: &UserAPIKeyAuth,
     parts: &Parts,
-    data: Object,
+    body: Object,
 ) -> Response {
-    let model = data
+    let model = body
         .get("model")
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
     let input = PreCallInput {
-        data,
+        data: body,
         request: parts,
         key,
         route_type: operation.route(),

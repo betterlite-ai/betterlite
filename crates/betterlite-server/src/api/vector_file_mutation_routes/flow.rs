@@ -20,9 +20,8 @@ use crate::api::vector_file_resolution::{Caller, RequestFacts, StoreDeps};
 use crate::api::vector_file_routes::failure::{
     detail_response, endpoint_access_response, internal_error, resolution_response,
 };
-use crate::api::vector_file_routes::processing::{
-    ProcessorSettings, VectorFileCall, VectorFileProcessing,
-};
+use crate::api::vector_file_routes::processing::VectorFileCall;
+use crate::api::vector_file_routes::state::VectorFileRoutesState;
 use crate::api::vector_file_routes::support::{
     insert_provider, reply_response, request_facts, restore_reply,
 };
@@ -100,25 +99,18 @@ where
         Ok(provider) => insert_provider(&mut data, provider),
         Err(error) => return endpoint_access_response(&error),
     }
-    let processing = state.files.processing.as_ref();
-    run_processor(
-        processing,
-        &state.files.settings,
-        &request,
-        &mut data,
-        original,
-    )
-    .await
+    run_processor(&state.files, &request, &mut data, original).await
 }
 
 // B004's processing, then the managed-id restore and the reply headers
-async fn run_processor(
-    processing: &dyn VectorFileProcessing,
-    settings: &ProcessorSettings,
+async fn run_processor<Catalog, Grants>(
+    files: &VectorFileRoutesState<Catalog, Grants>,
     request: &MutationRequest<'_>,
     data: &mut JsonObject,
     original: Option<String>,
 ) -> Response {
+    let processing = files.processing.as_ref();
+    let settings = &files.settings;
     let call = VectorFileCall {
         data,
         request: request.parts,

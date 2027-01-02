@@ -34,9 +34,8 @@ pub(crate) struct Failed {
 }
 
 impl fmt::Debug for Failed {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Failed")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Failed")
             .field("provider", &self.provider)
             .field("status", &self.error.http_status_code())
             .finish_non_exhaustive()

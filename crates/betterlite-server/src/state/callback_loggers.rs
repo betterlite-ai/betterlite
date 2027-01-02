@@ -2,7 +2,7 @@ pub mod prompts;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::app::callbacks::catalog::prompt_factory::PromptLoggerFactory;
@@ -69,7 +69,7 @@ pub struct Slot {
     // the prompt managers' one factory, so every inference path reuses the managers it built
     pub(crate) prompt_factory: Arc<PromptLoggerFactory>,
     startup_prompts: Arc<prompts::StartupPrompts>,
-    pub(crate) prompts: Arc<OnceLock<Arc<PromptRuntime>>>,
+    pub(crate) prompts: Arc<Mutex<Option<Arc<PromptRuntime>>>>,
     server: Arc<ServerLoggers>,
 }
 
@@ -143,18 +143,7 @@ impl Slot {
         )
         .map_err(Arc::new);
         let shutdown = CancellationToken::new();
-        let sources = CatalogSources {
-            privacy: live_privacy(config, shared),
-            inputs: CatalogInputs {
-                config: Arc::new(config.clone()),
-                http: shared.http.clone(),
-                env: Arc::new(shared.environment.clone()),
-                callback_settings: config.sections.callback_settings.callback_settings.clone(),
-                tracker: shared.http.tracker.clone(),
-                shutdown: shutdown.clone(),
-                aws: Arc::new(shared.aws_credentials.clone()),
-            },
-        };
+        let sources = catalog_sources(config, shared, &shutdown);
         let callbacks = CallbackLoggers::new(config, shared);
         let prompt_factory = prompts::prompt_factory(config, shared, &callbacks, &sources.inputs);
         let transport = management.as_ref().ok().and_then(Option::as_deref);
@@ -281,4 +270,23 @@ fn catalog(
         catalog = catalog.with_runtime(Arc::clone(active));
     }
     (Arc::new(catalog), runtime, legacy_logger)
+}
+
+fn catalog_sources(
+    config: &Config,
+    shared: &Shared,
+    shutdown: &CancellationToken,
+) -> CatalogSources {
+    CatalogSources {
+        privacy: live_privacy(config, shared),
+        inputs: CatalogInputs {
+            config: Arc::new(config.clone()),
+            http: shared.http.clone(),
+            env: Arc::new(shared.environment.clone()),
+            callback_settings: config.sections.callback_settings.callback_settings.clone(),
+            tracker: shared.http.tracker.clone(),
+            shutdown: shutdown.clone(),
+            aws: Arc::new(shared.aws_credentials.clone()),
+        },
+    }
 }

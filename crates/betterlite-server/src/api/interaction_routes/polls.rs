@@ -24,6 +24,13 @@ pub(crate) type Polls = Mutex<HashMap<String, Arc<Registry>>>;
 type FetchError = GetInteractionError<GoogleInteractionError>;
 
 impl Resources {
+    pub(crate) fn clients(&self) -> HttpClients {
+        HttpClients::new(
+            self.tls.clone(),
+            Arc::clone(&self.server.shared.client.policy),
+        )
+    }
+
     // Publish a registry only after the provider has assigned an interaction id.
     pub(crate) fn track(&self, id: &str, registry: Registry) {
         let mut active = self.polls.lock().unwrap_or_else(PoisonError::into_inner);
@@ -43,15 +50,13 @@ impl Resources {
         let proxy = Arc::clone(&self.server.shared.client.policy);
         Arc::new(move |context| {
             let mut clients = HttpClients::new(tls.clone(), Arc::clone(&proxy));
-            let (config, provider) =
-                match select_interactions_provider(Some(&context.custom_llm_provider)) {
-                    Some(InteractionsProvider::VertexAi) => {
-                        (Arc::clone(&vertex), ProviderId::VertexAi)
-                    }
-                    Some(InteractionsProvider::GoogleAiStudio) | None => {
-                        (Arc::clone(&studio), ProviderId::Gemini)
-                    }
-                };
+            let selected = select_interactions_provider(Some(&context.custom_llm_provider));
+            let (config, provider) = match selected {
+                Some(InteractionsProvider::VertexAi) => (Arc::clone(&vertex), ProviderId::VertexAi),
+                Some(InteractionsProvider::GoogleAiStudio) | None => {
+                    (Arc::clone(&studio), ProviderId::Gemini)
+                }
+            };
             let mut params = Params::new();
             if let Some(base) = context.api_base {
                 params.insert("api_base".to_owned(), JsonValue::Text(base));

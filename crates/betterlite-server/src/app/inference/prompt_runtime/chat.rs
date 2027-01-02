@@ -112,7 +112,7 @@ pub(crate) async fn prepare_prompts(
         return Ok(());
     }
     prepare_chat(
-        PromptRuntime::for_server(server),
+        &PromptRuntime::for_server(server),
         &mut output.logging,
         &mut output.data,
     )

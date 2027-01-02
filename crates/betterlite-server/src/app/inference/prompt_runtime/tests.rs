@@ -107,7 +107,13 @@ async fn startup_installs_registry_before_the_first_request() {
     .unwrap();
     let state = started_state(&config).await;
     app::start(&state).await.unwrap();
-    let runtime = state.callback_loggers.prompts.get().unwrap();
+    let runtime = state
+        .callback_loggers
+        .prompts
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
     assert_eq!(
         runtime.configured().await.unwrap().managers[0].integration_name(),
         "dotprompt"
@@ -146,7 +152,7 @@ async fn directory_reaches_factory() {
         directory.path().display()
     );
     let state = configured(&source);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     add_callback(&state, "dotprompt");
     let managers = runtime.configured().await.unwrap().managers;
     let [manager] = managers.as_slice() else {
@@ -290,7 +296,7 @@ async fn callbacks_keep_their_configured_order(
     #[case] expected: [&str; 2],
 ) {
     let state = configured(&format!("litellm_settings:\n  callbacks: {callbacks}\n"));
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     add_callback(&state, expected[0]);
     add_callback(&state, "unrelated");
     add_callback(&state, expected[1]);
@@ -315,7 +321,7 @@ async fn callbacks_keep_their_configured_order(
 #[tokio::test]
 async fn registry_replacement_is_visible_at_once() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let mut logging = logging_state();
     let lookup = || runtime.resolve_prompt("greeting", None, Some("development"));
     assert!(lookup().await.is_none());
@@ -340,7 +346,7 @@ async fn registry_replacement_is_visible_at_once() {
 #[tokio::test]
 async fn a_compile_holds_no_registry_lock() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let prompt = greeting("Hi");
     register(&state, &prompt).await;
     let slot = registration(runtime, &prompt).await;
@@ -360,7 +366,7 @@ async fn a_compile_holds_no_registry_lock() {
 #[tokio::test]
 async fn one_manager_serves_a_spec_until_it_changes() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let managers = &runtime.managers;
     let original = greeting("Hi");
     register(&state, &original).await;
@@ -388,7 +394,7 @@ async fn one_manager_serves_a_spec_until_it_changes() {
 #[tokio::test]
 async fn concurrent_calls_keep_their_own_state() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let prompt = greeting("Hi");
     let (mut ada_state, mut grace_state) = (logging_state(), logging_state());
     let both = join(
@@ -409,7 +415,7 @@ async fn concurrent_calls_keep_their_own_state() {
 #[tokio::test]
 async fn an_unknown_integration_fails_the_compile() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let prompt = spec("greeting", "langfuse", "Hi", 1_i64);
     let built = runtime
         .managers
@@ -437,7 +443,7 @@ async fn an_unknown_integration_fails_the_compile() {
 #[tokio::test]
 async fn the_pre_call_consumes_a_registry_prompt_once() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     register(&state, &greeting("Hi")).await;
     let mut data: JsonMap = serde_json::from_str(
         r#"{
@@ -481,7 +487,7 @@ async fn the_pre_call_consumes_a_registry_prompt_once() {
 #[tokio::test]
 async fn an_unregistered_prompt_keeps_its_keys() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let mut data: JsonMap =
         serde_json::from_str(r#"{"model": "gpt-4o", "messages": [], "prompt_id": "elsewhere"}"#)
             .unwrap();
@@ -543,7 +549,7 @@ fn the_generic_fetch_keeps_its_headers_secret() {
 #[tokio::test]
 async fn no_controls_leave_the_request_alone() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let mut logging = logging_state();
     let mut data: JsonMap =
         serde_json::from_str(r#"{"model":"ordinary","messages":[],"tools":[]}"#).unwrap();
@@ -559,7 +565,7 @@ async fn agent_compilation_returns_the_logging_handle() {
     use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
     use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let logging = OwnCallLogging::handle(logging_state());
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
@@ -607,7 +613,7 @@ async fn router_failure_keeps_the_cause_and_redacts_the_prompt() {
         directory.path().display()
     ));
     add_callback(&state, "dotprompt");
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let params = JsonObject::new();
     let id = Json::Text("private-prompt".to_owned());
     let variables = Json::Object(JsonObject::from([(
@@ -873,7 +879,7 @@ async fn remote_fetch_releases_registry_and_reuses_the_cached_template() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"greeting","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
     register(&state, &prompt).await;
     let serve = serve_prompt(&listener, &state, "Hello", GREETING_QUERY);
@@ -906,7 +912,7 @@ async fn registered_file_uses_the_configured_directory() {
         "litellm_settings:\n  global_prompt_directory: '{}'\n",
         directory.path().display()
     ));
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let prompt = serde_json::from_str(r#"{"prompt_id":"greeting","litellm_params":{"prompt_integration":"dotprompt","prompt_id":"greeting"}}"#).unwrap();
     register(&state, &prompt).await;
     fs::write(

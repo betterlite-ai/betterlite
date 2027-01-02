@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -115,7 +116,7 @@ pub(in crate::api::responses_routes) enum EventError {
     #[error(transparent)]
     Count(#[from] CountError),
     #[error(transparent)]
-    Overflow(#[from] std::num::TryFromIntError),
+    Overflow(#[from] TryFromIntError),
 }
 
 impl ResponsesEventTransform for Transform<'_> {

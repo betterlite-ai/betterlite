@@ -221,19 +221,24 @@ impl InternalAuthorizer for JobAuthorizer {
             context = context.with_value(KeySlot::default());
         }
         let sources = ProxyTraceSources::new(&self.server.shared.environment);
-        analysis_scope(sources.trace_context(), request, context, async {
-            let authorized = self.admit(key_id, request).await?;
-            if let Some(reservation) = &authorized.reservation {
-                request.reservation.set(reservation.clone());
-            }
-            // Capture the key's destinations before leaving the private authorization slot.
-            let pending = PendingChat {
-                authorized,
-                trace: sources.trace_context(),
-            };
-            self.identities.park(request, pending);
-            Ok(())
-        })
+        Box::pin(analysis_scope(
+            sources.trace_context(),
+            request,
+            context,
+            async {
+                let authorized = self.admit(key_id, request).await?;
+                if let Some(reservation) = &authorized.reservation {
+                    request.reservation.set(reservation.clone());
+                }
+                // Capture the key's destinations before leaving the private authorization slot.
+                let pending = PendingChat {
+                    authorized,
+                    trace: sources.trace_context(),
+                };
+                self.identities.park(request, pending);
+                Ok(())
+            },
+        ))
         .await
     }
 }

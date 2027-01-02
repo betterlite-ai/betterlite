@@ -36,19 +36,19 @@ use crate::routes::chat::call_hooks::{
     CallFailure, Hooked, RouteCall, StepSlot, dispatch_call, request_data,
 };
 use crate::routing::router_weights::strip_untrusted_root_controls;
-use crate::server::chat_setup::provider_call::{CallError, Runtimes};
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::failure_headers;
 
 use self::cached::{Logged, Lookup, Served, finished, looked_up};
-use self::failed::call_failed;
+use self::failed::{call_failed, embedding_port_failure};
 use self::stepped::{StepRequest, answered, stepped_embedding};
 use self::vertex::embedding_mocks_resolve;
 
 mod cached;
 mod failed;
-mod provider;
+pub(crate) mod provider;
 mod provider_route;
 pub(crate) mod routed;
 mod stepped;
@@ -148,7 +148,7 @@ async fn embeddings(
     let read = state.read_through.as_deref();
     let deployment = match unrouted(&state.executor.deployments, model, read, EMBEDDING).await {
         Ok(row) => row,
-        Err(missing) => return routed::not_found(&state, missing, &call_id),
+        Err(missing) => return routed::not_found(&state, &missing, &call_id),
     };
     let call = RouteCall {
         id: &call_id,
@@ -293,14 +293,4 @@ fn internal_message(
         deployment,
         None,
     )
-}
-
-fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
-    match error {
-        CallError::Route(route) => EmbeddingFailure::Route(route),
-        CallError::Operation { source } => EmbeddingFailure::Internal {
-            message: source.to_string(),
-        },
-        CallError::Mismatched => EmbeddingFailure::Mismatched,
-    }
 }

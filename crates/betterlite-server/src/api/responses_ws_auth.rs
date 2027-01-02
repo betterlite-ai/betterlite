@@ -15,7 +15,6 @@ use http::{Request, request::Parts};
 use tokio::time::timeout;
 
 use self::admission::{Access, AdmissionError, scope_path};
-use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCall;
 
 mod admission;
@@ -70,7 +69,6 @@ struct Call {
     rule: Option<Arc<EntityModelRule>>,
     logging: Arc<StreamLoggingObject>,
     data: Object,
-    route_type: RouteType,
 }
 
 #[async_trait]
@@ -154,7 +152,6 @@ impl Gateway {
                 slot: Mutex::new(None),
                 dispatch: Arc::new(managed::TurnLogging),
             }),
-            route_type: RouteType::ResponsesWebsocket,
         };
         match self.services.route_request(&call).await {
             Ok(None) => {}

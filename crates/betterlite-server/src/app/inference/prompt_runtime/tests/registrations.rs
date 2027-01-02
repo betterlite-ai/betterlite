@@ -36,7 +36,7 @@ use crate::guardrails::pre_call_hook::prompt::process_prompt_template;
 #[tokio::test]
 async fn registered_objects_keep_their_place_and_detect_the_backend_id() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let prompt = spec("outer", "dotprompt", "Custom", 1_i64);
     add_callback(&state, "anthropic_cache_control_hook");
     register(&state, &prompt).await;
@@ -71,7 +71,7 @@ async fn registered_inline_keeps_directory_versions() {
         "litellm_settings:\n  global_prompt_directory: '{}'\n",
         directory.path().display()
     ));
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let prompt = greeting("Inline");
     register(&state, &prompt).await;
     fs::write(
@@ -106,7 +106,7 @@ async fn write_prompt(app: &Router, method: Method, path: &str, body: String) {
 }
 
 async fn fetch_greeting(state: &ServerState, listener: &TcpListener, expected: &str) {
-    let runtime = PromptRuntime::for_server(state);
+    let runtime = &PromptRuntime::for_server(state);
     let mut log = logging_state();
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#).unwrap();
     let call_type = HookCallType::Known(CallType::Acompletion);
@@ -135,7 +135,7 @@ async fn deleting_one_generic_prompt_preserves_the_other_credential() {
     };
     write_prompt(&app, Method::POST, "/prompts", row("first", "discarded")).await;
     write_prompt(&app, Method::POST, "/prompts", row("second", "repository")).await;
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
     write_prompt(&app, Method::DELETE, "/prompts/first", String::new()).await;
     assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
@@ -163,8 +163,8 @@ async fn metadata_only_patch_refetches_the_generic_template() {
     let path = "/prompts/greeting";
     write_prompt(&app, Method::POST, "/prompts", body.clone()).await;
     fetch_greeting(&state, &listener, "Before").await;
-    let patch = r#"{"prompt_info":{"prompt_type":"db","owner":"docs"}}"#;
-    write_prompt(&app, Method::PATCH, path, patch.to_owned()).await;
+    let metadata = r#"{"prompt_info":{"prompt_type":"db","owner":"docs"}}"#;
+    write_prompt(&app, Method::PATCH, path, metadata.to_owned()).await;
     fetch_greeting(&state, &listener, "After").await;
     write_prompt(&app, Method::DELETE, path, String::new()).await;
     write_prompt(&app, Method::POST, "/prompts", body).await;
@@ -177,7 +177,7 @@ async fn metadata_only_patch_refetches_the_generic_template() {
 #[tokio::test]
 async fn a_recreated_row_drops_the_old_manager_but_keeps_its_snapshot() {
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let row = greeting("same");
     register(&state, &row).await;
     let original = runtime
@@ -189,19 +189,9 @@ async fn a_recreated_row_drops_the_old_manager_but_keeps_its_snapshot() {
     let mut callbacks = RegistryPromptCallbacks {
         registry: Arc::clone(&state.shared.callbacks),
     };
-    runtime
-        .registry
-        .write()
-        .await
-        .remove_prompt(&key, &mut callbacks);
-    assert!(
-        !runtime
-            .registry
-            .read()
-            .await
-            .registrations
-            .contains_key(&key)
-    );
+    let registry = &runtime.registry;
+    registry.write().await.remove_prompt(&key, &mut callbacks);
+    assert!(!registry.read().await.registrations.contains_key(&key));
     assert!(runtime.configured().await.unwrap().managers.is_empty());
     register(&state, &row).await;
     let replacement = runtime
@@ -227,7 +217,7 @@ async fn directory_load_waits_for_a_permit_without_holding_the_registry() {
         directory.path().display()
     ));
     add_callback(&state, "dotprompt");
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let held = runtime.files.slots.acquire_many(2).await.unwrap();
     let mut log = logging_state();
     let mut data: JsonMap =
@@ -247,7 +237,7 @@ async fn directory_load_waits_for_a_permit_without_holding_the_registry() {
 async fn callback_order_and_clients_come_from_one_registration_snapshot() {
     use futures_util::FutureExt as _;
     let state = configured(NO_PROMPTS);
-    let runtime = PromptRuntime::for_server(&state);
+    let runtime = &PromptRuntime::for_server(&state);
     let mut writer = runtime.registry.write().await;
     let mut pending = Box::pin(runtime.configured());
     assert!(pending.as_mut().now_or_never().is_none());

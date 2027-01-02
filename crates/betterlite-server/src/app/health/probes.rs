@@ -205,7 +205,7 @@ pub(super) fn mock_delay(data: &Object, global: Option<f64>) -> Result<Duration,
         .map(transcode)
         .transpose()
         .map_err(unclassified)?
-        .unwrap_or(TimeoutValue::Seconds(global.unwrap_or(600.0)));
+        .unwrap_or_else(|| TimeoutValue::Seconds(global.unwrap_or(600.0_f64)));
     timeout_duration(&timeout).map_err(unclassified)
 }
 
@@ -218,8 +218,8 @@ fn completion_mock(call: &ProviderCall<'_>) -> Result<Option<HealthProbeReply>, 
     };
     let fields = transcode(&call.data).map_err(unclassified)?;
     let (response, tools) = client_mock(&fields, permission).map_err(unclassified)?;
-    let n = transcode(&call.data.get("n")).map_err(unclassified)?;
-    let Some(plan) = resolve_mock(response.as_ref(), None, tools.as_deref(), n) else {
+    let choices = transcode(&call.data.get("n")).map_err(unclassified)?;
+    let Some(plan) = resolve_mock(response.as_ref(), None, tools.as_deref(), choices) else {
         return Ok(None);
     };
     if let Err(error) = answer(&plan) {

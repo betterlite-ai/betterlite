@@ -107,7 +107,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
         let route = call.route(state, deployment, self.index, self.shared_base)?;
         if route.submission.is_some() {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            return speech::speech(server, call, deployment, self, &route).await;
+            return Box::pin(speech::speech(server, call, deployment, self, &route)).await;
         }
         let qualified = match &deployment.provider {
             Provider::OpenAi { .. } => "",
@@ -118,7 +118,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
             if model.contains("gemini") {
                 let mut bridged = deployment.clone();
                 qualified.clone_into(&mut bridged.litellm_model);
-                return speech::speech(server, call, &bridged, self, &route).await;
+                return Box::pin(speech::speech(server, call, &bridged, self, &route)).await;
             }
             return vertex::speech(server, deployment, model, call, self).await;
         }
@@ -129,7 +129,7 @@ impl<Context: AudioContext> ProviderCall<'_, Context> {
                 .await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
-        speech::speech(server, call, deployment, self, &route).await
+        Box::pin(speech::speech(server, call, deployment, self, &route)).await
     }
 
     async fn direct_speech(

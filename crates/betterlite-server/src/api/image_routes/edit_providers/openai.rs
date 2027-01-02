@@ -89,7 +89,7 @@ fn pre_call_record(prompt: Option<&str>, outbound: &OutboundRequest, data: Image
         .headers
         .iter()
         .map(|(name, value)| {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            let text = decode_replacing_invalid(value.as_bytes());
             (name.as_str().to_owned(), Json::Text(text))
         })
         .collect();

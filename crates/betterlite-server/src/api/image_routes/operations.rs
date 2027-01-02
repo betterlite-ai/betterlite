@@ -1,4 +1,3 @@
-use super::transport::RecordingClient;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -31,6 +30,7 @@ use secrecy::SecretString;
 use self::azure::AzureSetup;
 use self::seam::RouteImageOperations;
 use super::success::now_seconds;
+use super::transport::RecordingClient;
 use super::{ImageCalls, error};
 
 pub(super) mod answer;
@@ -38,6 +38,8 @@ pub(super) mod azure;
 mod bedrock;
 pub(super) mod bfl;
 mod generic;
+pub(crate) use generic::openrouter::generation_defaults;
+pub(super) use generic::openrouter::{apply_defaults, deployment_slot, studio_edit_cost};
 mod mapper;
 mod openai;
 pub(super) mod seam;

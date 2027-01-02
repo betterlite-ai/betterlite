@@ -9,11 +9,10 @@ use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::token_cache::CredentialCache;
 
 use super::ProviderCall;
-use super::support::{lend, pre_post_env};
+use super::support::{pre_post_env, speech_log};
 use super::transcription::served;
 use crate::api::audio_routes::calls::{
     AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
-    generic_failure,
 };
 use crate::state::ServerState;
 use betterlite_provider::api::speech_http::error::SpeechError;
@@ -30,9 +29,7 @@ where
     Context: Sync,
 {
     let slot = provider.logging;
-    let mut lent = lend(&server.executor.redactor, slot).map_err(|error| {
-        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-    })?;
+    let mut lent = speech_log(&server.executor.redactor, slot)?;
     let env = pre_post_env(server);
     let mut log = LogContext {
         state: &mut lent,

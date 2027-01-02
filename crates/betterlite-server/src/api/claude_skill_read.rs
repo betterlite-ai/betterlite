@@ -243,12 +243,12 @@ impl Reads {
         let (answer, headers) = if operation == SkillOperation::List {
             match self.processor.run(call).await {
                 Ok(done) => (ClaudeSkillReadResult::List(done.body), done.headers),
-                Err(response) => return Ok(response),
+                Err(response) => return Ok(*response),
             }
         } else {
             match self.processor.run(call).await {
                 Ok(done) => (ClaudeSkillReadResult::Get(done.body), done.headers),
-                Err(response) => return Ok(response),
+                Err(response) => return Ok(*response),
             }
         };
         let shown = if hosted { answer.hosted() } else { answer };

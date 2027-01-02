@@ -33,10 +33,10 @@ struct Quota(Arc<RateLimitPreCallHook>);
 impl ProjectQuotaCallback for Quota {
     async fn enforce_frame_quota(
         &self,
-        user: Option<&UserAPIKeyAuth>,
-        model: Option<&str>,
-        input: i64,
-        output: i64,
+        user_api_key_dict: Option<&UserAPIKeyAuth>,
+        requested_model: Option<&str>,
+        estimated_input_tokens: i64,
+        estimated_output_tokens: i64,
     ) -> Result<(), ErrorClass> {
         let hook = &self.0;
         let descriptors = ModelDescriptorBuilder {
@@ -48,13 +48,18 @@ impl ProjectQuotaCallback for Quota {
             adjustments: &hook.assembly.adjustments,
             descriptors: &descriptors,
             attribution: RateLimitErrorAttribution {
-                requested_model: model,
+                requested_model,
                 native: hook.native.as_ref(),
                 router: hook.router.as_deref(),
             },
         };
         reservations
-            .enforce_frame_project_io_quota(user, model, input, output)
+            .enforce_frame_project_io_quota(
+                user_api_key_dict,
+                requested_model,
+                estimated_input_tokens,
+                estimated_output_tokens,
+            )
             .await
             .map_err(|error| {
                 let class = plain_error(&error.to_string());
@@ -83,10 +88,10 @@ impl PresidioGuardrailCallback for Guard<'_> {
         &'call self,
         text: &'call str,
         output_parse_pii: bool,
-        settings: Option<&'call Self::Settings>,
+        presidio_config: Option<&'call Self::Settings>,
         _data: &'call RequestData,
     ) -> Result<String, Self::Error> {
-        let mut data = settings.cloned().unwrap_or_default();
+        let mut data = presidio_config.cloned().unwrap_or_default();
         if !output_parse_pii {
             return self.mask_output(text, &mut data).await;
         }

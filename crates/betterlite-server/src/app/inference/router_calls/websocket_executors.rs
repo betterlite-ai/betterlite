@@ -161,8 +161,8 @@ where
         .map(|_| ())
         .map_err(|error| websocket_failure(SelectionError::Route(Box::new(error))))
 }
-pub(crate) fn provider_error(message: &str, status: Option<u16>) -> ErrorClass {
-    match (status, plain_error(message)) {
+pub(crate) fn provider_error(message: &str, code: Option<u16>) -> ErrorClass {
+    match (code, plain_error(message)) {
         (Some(status), ErrorClass::Unclassified(details)) => {
             let context = *details;
             ErrorClass::Api(Box::new(ApiDetails { status, context }))
@@ -188,8 +188,13 @@ struct SessionWalks {
 struct SessionCall(Arc<dyn GenericAttempt>);
 #[async_trait]
 impl GenericFallbacks for SessionWalks {
-    fn update(&self, model: &str, args: &mut RequestMap, key: &str) -> Result<(), RouterError> {
-        self.owned.update(model, args, key)
+    fn update(
+        &self,
+        model: &str,
+        request: &mut RequestMap,
+        metadata_key: &str,
+    ) -> Result<(), RouterError> {
+        self.owned.update(model, request, metadata_key)
     }
     async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
         let name = text(&run.request, "original_generic_function");

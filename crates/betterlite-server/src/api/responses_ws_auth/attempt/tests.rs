@@ -37,6 +37,10 @@ use std::sync::{Arc, Mutex};
 
 #[tokio::test]
 async fn handoff_unknown_key() {
+    assert_eq!(
+        ResponsesAttempt::NAME,
+        <&'static str>::from(RouteType::ResponsesWebsocket)
+    );
     missing(ResponsesAttempt::NAME).await;
 }
 
@@ -77,7 +81,6 @@ fn attempt_for(state: &Arc<ServerState>, handle: &LoggingHandle) -> ResponsesAtt
         }),
         state: Arc::clone(&handle.state),
         data: Object::new(),
-        route_type: RouteType::ResponsesWebsocket,
     };
     ResponsesAttempt {
         server: Arc::clone(state),

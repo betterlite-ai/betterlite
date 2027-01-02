@@ -17,6 +17,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 
 use super::error::{dispatch_failure, provider_failure};
+use super::operations::apply_defaults;
 use super::success::dispatch_image;
 use super::{ImageCalls, edit::Uploads, transport::RecordingClient};
 use crate::api::rerank_routes::direct::environment;
@@ -50,7 +51,7 @@ impl ImageProvider {
         let provider = model.split_once('/').map_or("", |(name, _)| name);
         let mut options = args.clone();
         let server = self.server.upgrade();
-        Self::apply_defaults(server.as_deref(), deployment, &mut options, files.is_some());
+        apply_defaults(server.as_deref(), deployment, &mut options, files.is_some());
         prepare_headers(&mut options, provider, files.is_some(), &mut client)?;
         let dispatch = self.dispatcher(provider, &client)?;
         let calls = Arc::new(Attempt {

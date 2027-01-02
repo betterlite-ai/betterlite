@@ -16,7 +16,9 @@ fn replays_the_route_probe_corpus(#[files("fuzz/corpus/route_probe/*")] path: Pa
     let result = route_probe(&fs::read(&path).unwrap());
     if path.ends_with("auto-router-preview-valid.json") {
         result.unwrap();
-    } else if path.ends_with("auto-router-preview-invalid.json") {
+        return;
+    }
+    if path.ends_with("auto-router-preview-invalid.json") {
         result.unwrap_err();
     }
 }

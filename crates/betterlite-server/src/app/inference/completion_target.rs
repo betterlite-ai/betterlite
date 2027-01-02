@@ -143,7 +143,7 @@ impl Client {
             tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
             defaults,
-            prompts: Arc::clone(PromptRuntime::for_server(state)),
+            prompts: PromptRuntime::for_server(state),
             runtime: Arc::new(Runtime {
                 start: Instant::now(),
             }),

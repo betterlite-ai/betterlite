@@ -7,30 +7,15 @@ use betterlite_logging::logging_state::events::{
     LoggingEvent, has_run_logging, should_run_logging,
 };
 
-use super::logging::{Logging, RequestLog};
-use crate::app::inference::failure_logging::FailureExit;
+use super::logging::Logging;
 use crate::failure_hook::lift::ModelCallDetails;
 use crate::failure_hook::ports::{CallEnvironment, FailureInput, FailureLogging};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
-impl RequestLog {
-    pub(crate) fn failure_logging(&self, exit: &FailureExit) -> Arc<dyn FailureLogging> {
-        let proxy = exit.logging(&self.state);
-        match &self.attempt {
-            None => proxy,
-            Some(original) => Arc::new(Refusal {
-                proxy,
-                attempt: Arc::clone(original),
-                claimed: AtomicBool::new(false),
-            }),
-        }
-    }
-}
-
-struct Refusal {
-    proxy: Arc<dyn FailureLogging>,
-    attempt: Logging,
-    claimed: AtomicBool,
+pub(super) struct Refusal {
+    pub(super) proxy: Arc<dyn FailureLogging>,
+    pub(super) attempt: Logging,
+    pub(super) claimed: AtomicBool,
 }
 
 impl Refusal {

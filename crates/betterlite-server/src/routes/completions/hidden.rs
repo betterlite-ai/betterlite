@@ -110,10 +110,10 @@ pub(super) fn bridged_hidden(
         .as_ref()
         .and_then(|fields| text(fields, "aws_region_name"));
     let explicit = &server.config.sections.bedrock_settings.embedding_targets;
-    let slot = deployment_slot(server, deployment);
+    let position = deployment_slot(server, deployment);
     let region = asked
         .map(str::to_owned)
-        .or_else(|| slot.and_then(|index| explicit.get(index)?.0.clone()));
+        .or_else(|| explicit.get(position?)?.0.clone());
     hidden.insert(
         "region_name".to_owned(),
         region.map_or(Json::Null, Json::Text),
@@ -215,8 +215,8 @@ pub(super) async fn deployment_cost(
     data: &JsonMap,
     times: CallTimes,
 ) {
-    let slot = deployment_slot(server, deployment);
-    let (Some(slot), Some(params)) = (slot, pricing_params(deployment, data, server)) else {
+    let position = deployment_slot(server, deployment);
+    let (Some(slot), Some(params)) = (position, pricing_params(deployment, data, server)) else {
         return;
     };
     let (start, end) = (Moment::DateTime(times.start), Moment::DateTime(times.end));

@@ -163,7 +163,7 @@ pub(super) async fn answered(
         Ok(body) => body,
         Err(error) => return internal_message(&error.to_string(), call.id, None, redactor),
     };
-    finish((body, None), headers, served.logged, call, redactor).await
+    Box::pin(finish((body, None), headers, served.logged, call, redactor)).await
 }
 
 pub(super) async fn finish(

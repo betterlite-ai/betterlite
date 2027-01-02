@@ -5,6 +5,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::routes::chat::provider_fields::provider_body;
+use crate::routes::completions::provider::complete;
+use crate::routes::embeddings::provider::embed;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
@@ -218,8 +220,8 @@ impl TextExecutor {
             intake,
         };
         match request.call_type.as_str() {
-            COMPLETION => Box::pin(call.complete()).await,
-            EMBEDDING | BLOCKING_EMBEDDING => Box::pin(call.embed()).await,
+            COMPLETION => Box::pin(complete(call)).await,
+            EMBEDDING | BLOCKING_EMBEDDING => Box::pin(embed(&mut call)).await,
             name => Err(GenericError::UnknownCallType(name.to_owned())),
         }
     }
@@ -247,8 +249,8 @@ impl TextExecutor {
             hidden.insert("model_group".to_owned(), Json::Text(group.to_owned()));
         }
         self.metadata.update(Some(&mut hidden), update).await;
-        if let Some(stream) = stream {
-            let items = stream
+        if let Some(response) = stream {
+            let items = response
                 .body
                 .map(|item| {
                     item.and_then(|chunk| Ok(StreamItem::Text(serde_json::to_string(&chunk)?)))

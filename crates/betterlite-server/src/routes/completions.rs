@@ -50,7 +50,7 @@ mod error;
 mod failed;
 mod hidden;
 mod options;
-mod provider;
+pub(crate) mod provider;
 mod routed;
 mod stepped;
 pub(crate) mod streaming;
@@ -217,7 +217,7 @@ async fn direct(
     let model = path_model.or(request.model.as_deref());
     let read = state.state.model_read_through.read_through.as_deref();
     let lookup = unrouted(&state.state.executor.deployments, model, read, COMPLETION);
-    let missing = |error| provider::not_found(&state.state, error);
+    let missing = |error| provider::not_found(&state.state, &error);
     let deployment = match lookup.await.map_err(missing) {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, Some(call.id), call.include_call_id),

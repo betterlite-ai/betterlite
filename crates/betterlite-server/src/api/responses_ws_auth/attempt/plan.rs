@@ -25,7 +25,9 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::{call_setup::RequestMap, call_wrapper::error::plain_error};
 use http::{HeaderName, HeaderValue, header};
 use secrecy::{ExposeSecret as _, SecretString};
+use std::sync::atomic::AtomicBool;
 use std::{collections::BTreeMap, sync::Arc};
+use tokio::runtime::Handle;
 use url::Url;
 pub(crate) struct Plan {
     pub(crate) provider: &'static str,
@@ -85,9 +87,9 @@ async fn provider_defaults(
     let task = state.shared.http.tracker.spawn_blocking(move || {
         let environment = ManagedEnvironment {
             secrets: server.shared.live_secrets.clone(),
-            runtime: tokio::runtime::Handle::current(),
+            runtime: Handle::current(),
             withheld: None,
-            asked: std::sync::atomic::AtomicBool::new(false),
+            asked: AtomicBool::new(false),
         };
         let calls = router_calls(&server).map_err(|error| plain_error(&error.to_string()))?;
         let rows = &calls.picker.rows;

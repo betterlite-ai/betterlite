@@ -1,3 +1,5 @@
+mod admission;
+
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::sections::jev_classifier::Config;
@@ -12,36 +14,34 @@ use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_router_kind::StrategyRouterKind;
 use betterlite_router::tier_definitions::checks::ClassifierKind;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use futures_util::FutureExt as _;
 use secrecy::SecretString;
 use tokio::time::Instant;
 
+pub use self::admission::Admission;
 use super::super::adaptive::prepare;
-use super::super::catalog::{Admission, CatalogError, strategy_model};
-use super::super::{LiveStrategies, SECRET_WAIT, catalog_work};
+use super::super::catalog::{CatalogError, strategy_model};
+use super::super::{LiveStrategies, SECRET_WAIT};
 
 const KEY: &str = "TYPESAFE_API_KEY";
 const BASE: &str = "TYPESAFE_API_BASE";
 
-impl LiveStrategies {
-    pub(in crate::routing::strategy_registration) async fn prefetch(
-        &self,
-        classifier: Option<&Config>,
-        deadline: Instant,
-    ) -> Result<TypesafeSecrets, RegistrationError> {
-        let Some(config) = classifier else {
-            return Ok(TypesafeSecrets::default());
-        };
-        if config.deployment_name.is_some() || config.api_base.is_some() {
-            return Ok(TypesafeSecrets::default());
-        }
-        snapshot(&self.secrets, config.api_key.is_none(), deadline)
-            .await
-            .map_err(|source| RegistrationError::Gateway {
-                kind: ClassifierKind::Jev,
-                source,
-            })
+pub(in crate::routing::strategy_registration) async fn prefetch(
+    live: &LiveStrategies,
+    classifier: Option<&Config>,
+    deadline: Instant,
+) -> Result<TypesafeSecrets, RegistrationError> {
+    let Some(config) = classifier else {
+        return Ok(TypesafeSecrets::default());
+    };
+    if config.deployment_name.is_some() || config.api_base.is_some() {
+        return Ok(TypesafeSecrets::default());
     }
+    snapshot(&live.secrets, config.api_key.is_none(), deadline)
+        .await
+        .map_err(|source| RegistrationError::Gateway {
+            kind: ClassifierKind::Jev,
+            source,
+        })
 }
 
 pub(in crate::routing::strategy_registration) fn secret_deadline() -> Instant {
@@ -164,8 +164,7 @@ impl Connections {
         let mut admission = Admission::default();
         let secrets = &mut admission.secrets;
         let current = match self.current {
-            Ok(config) => live
-                .prefetch(config.as_ref(), deadline)
+            Ok(config) => prefetch(live, config.as_ref(), deadline)
                 .await
                 .map_err(CatalogError::from),
             Err(error) => Err(error),
@@ -177,7 +176,7 @@ impl Connections {
         if let Some((old, config)) = self.previous
             && config.deployment_name.is_none()
         {
-            if let Ok(values) = live.prefetch(Some(&config), deadline).await
+            if let Ok(values) = prefetch(live, Some(&config), deadline).await
                 && (config.api_key.is_some() || values.api_key.is_some())
             {
                 secrets.previous = values;
@@ -186,32 +185,6 @@ impl Connections {
             }
         }
         admission
-    }
-}
-
-impl Admission {
-    pub async fn prefetch(
-        live: &LiveStrategies,
-        published: &DeploymentCatalog,
-        spec: &DeploymentSpec,
-    ) -> Result<Self, CatalogError> {
-        let Some(edit) = Edit::plan(published, spec) else {
-            return Ok(Self::default());
-        };
-        let connections = catalog_work(&live.tasks, move || edit.prepare()).await??;
-        Ok(connections.resolve(live).await)
-    }
-
-    // The synchronous port can only use secrets that are immediately available.
-    pub fn immediate(
-        live: &LiveStrategies,
-        published: &DeploymentCatalog,
-        spec: &DeploymentSpec,
-    ) -> Result<Option<Self>, CatalogError> {
-        match Edit::plan(published, spec) {
-            Some(edit) => Ok(edit.prepare()?.resolve(live).now_or_never()),
-            None => Ok(Some(Self::default())),
-        }
     }
 }
 

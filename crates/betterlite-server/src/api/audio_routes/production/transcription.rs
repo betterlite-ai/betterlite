@@ -48,7 +48,7 @@ use super::super::speech::optional_field;
 use super::super::upload::NoFiles;
 use super::ProviderCall;
 use super::openai::run_transcription;
-use super::support::Routing;
+use super::support::{Routing, lend};
 use crate::state::ServerState;
 
 pub(super) async fn transcription<Context>(
@@ -186,6 +186,15 @@ struct ServerTranscription<'deps> {
 }
 
 impl ServerTranscription<'_> {
+    fn lent(&self) -> Result<LoggingState, DispatchFailure> {
+        lend(&self.state.executor.redactor, self.logging).map_err(|error| {
+            DispatchFailure::Provider {
+                status: None,
+                message: error.to_string(),
+            }
+        })
+    }
+
     async fn answers(
         &self,
         provider: AudioProvider,

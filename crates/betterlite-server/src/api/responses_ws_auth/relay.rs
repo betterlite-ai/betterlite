@@ -1,8 +1,8 @@
 use betterlite_core::api::responses_ws_frame_policy::RequestData;
 use std::mem::take;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::sync::OnceCell;
 
 use betterlite_core::api::responses_ws_native::relay::backend::{BackendError, NativeWsBackend};
 use betterlite_http::websocket_client::connection::{
@@ -15,7 +15,7 @@ use betterlite_openai::api::responses_shapes::websocket::ResponsesWebSocketMessa
 use tokio::{sync::Mutex, time::timeout};
 
 pub(super) struct Backend<'data> {
-    pub(super) shared: OnceLock<&'data Mutex<RequestData>>,
+    pub(super) shared: OnceCell<&'data Mutex<RequestData>>,
     pub(super) pending: Mutex<RequestData>,
     sender: WebSocketSender,
     receiver: Mutex<WebSocketReceiver>,
@@ -28,7 +28,7 @@ impl From<WebSocketConnection> for Backend<'_> {
         Self {
             sender: connection.sender,
             receiver: Mutex::new(connection.receiver),
-            shared: OnceLock::new(),
+            shared: OnceCell::new(),
             pending: Mutex::default(),
             first: None,
             sent: AtomicBool::new(false),

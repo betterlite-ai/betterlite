@@ -77,8 +77,8 @@ impl MockRequests for Result<CompletionPorts, ServiceTestError> {
             snapshot.user = Some(request.user.to_owned());
             snapshot
                 .model_call_details
-                .insert(String::from("user"), Json::Text(request.user.to_owned()));
-        }
+                .insert(String::from("user"), Json::Text(request.user.to_owned()))
+        };
         let outcome = ports
             .target
             .call(arguments, Some(&logging))

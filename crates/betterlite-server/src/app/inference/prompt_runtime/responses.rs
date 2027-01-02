@@ -1,5 +1,6 @@
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use betterlite_core::api::prompt_hook_dispatch::gate::should_run_prompt_hooks;
@@ -108,9 +109,9 @@ async fn merge_response(
 
 // B932 borrows the log for its entire call but first invokes a port without a log argument.
 pub(crate) struct Responses<'call, 'state, 'env> {
-    runtime: &'call PromptRuntime,
+    runtime: Arc<PromptRuntime>,
     log: Mutex<Option<&'call mut LogContext<'state, 'env>>>,
-    merged: OnceLock<MergeAnswer>,
+    merged: OnceCell<MergeAnswer>,
 }
 
 #[async_trait]
@@ -138,7 +139,7 @@ impl AsyncPromptPort for Responses<'_, '_, '_> {
                 source: None,
                 message: "the Responses log is in use".to_owned(),
             })?;
-        let result = merge_response(self.runtime, request, log.state).await;
+        let result = merge_response(&self.runtime, request, log.state).await;
         *self.log.lock().unwrap_or_else(PoisonError::into_inner) = Some(log);
         let answer = result?;
         let _stored = self.merged.set(answer.clone());
@@ -190,23 +191,19 @@ impl SyncHandoff<()> for Handoff<'_, '_, '_, '_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        match log {
-            Some(original) => self.execution.handoff(call, (), original),
-            None => CreateReturn::Completed(None),
-        }
+        log.map_or(CreateReturn::Completed(None), |original| {
+            self.execution.handoff(call, (), original)
+        })
     }
 }
 
 impl<'call, 'state, 'env> Responses<'call, 'state, 'env> {
-    pub(crate) fn for_call(
-        server: &'call ServerState,
-        log: &'call mut LogContext<'state, 'env>,
-    ) -> Self {
+    pub(crate) fn for_call(server: &ServerState, log: &'call mut LogContext<'state, 'env>) -> Self {
         let runtime = PromptRuntime::for_server(server);
         Self {
             runtime,
             log: Mutex::new(Some(log)),
-            merged: OnceLock::new(),
+            merged: OnceCell::new(),
         }
     }
 

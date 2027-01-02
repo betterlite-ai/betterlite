@@ -31,7 +31,7 @@ use crate::state::ServerState;
 use super::CompletionState;
 use super::answer::{Source, Stamped, stamp_metadata};
 use super::hidden::text_hidden;
-use super::provider::full_reply;
+use super::provider::{execute, full_reply};
 use super::routed::TextStep;
 
 const CHAT_CHUNK_OBJECT: &str = "chat.completion.chunk";
@@ -47,7 +47,7 @@ pub(super) async fn cached_call(
     let deployment = &call.row;
     let logging = call.request.logging.as_ref().map(|handle| &handle.state);
     let Some(mut attempt) = completion_attempt(state, deployment, logging, kwargs).await else {
-        return Box::pin(call.execute(state, request, Some(step), None)).await;
+        return Box::pin(execute(call, state, request, Some(step), None)).await;
     };
     match attempt.found().await {
         Found::Hit {
@@ -62,7 +62,7 @@ pub(super) async fn cached_call(
             hit_response(answer, call, step)
         }
         Found::Skipped | Found::Miss | Found::Embeddings { .. } => {
-            Box::pin(call.execute(state, request, Some(step), Some(attempt))).await
+            Box::pin(execute(call, state, request, Some(step), Some(attempt))).await
         }
     }
 }
@@ -115,11 +115,11 @@ pub(super) async fn log_text_hit(
 // A replay has no upstream stream to finish. Log its cached chat response only when the client drains it.
 fn replay_stream(
     chunks: Vec<JsonObject>,
-    exit: Option<SuccessExit>,
+    completion: Option<SuccessExit>,
     logging: Option<Arc<Mutex<LoggingState>>>,
     hidden: JsonObject,
 ) -> TextStreamResult {
-    let start = (chunks.into_iter(), exit, logging, hidden);
+    let start = (chunks.into_iter(), completion, logging, hidden);
     let replayed = stream::unfold(start, |(mut pending, exit, state, params)| async move {
         if let Some(chunk) = pending.next() {
             let item = Ok::<Json, TextStreamFailure>(Json::Object(chunk));

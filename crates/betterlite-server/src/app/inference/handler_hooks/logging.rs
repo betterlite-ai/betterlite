@@ -1,4 +1,5 @@
 use std::mem;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_logging::logging_state::LoggingState;
@@ -11,7 +12,10 @@ use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
 
+use super::refusal::Refusal;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::failure_hook::ports::FailureLogging;
 use crate::pass_through_lifecycle::handler::logging::call_log_snapshot;
 use crate::state::ServerState;
 
@@ -40,6 +44,18 @@ impl From<Logging> for RequestLog {
 }
 
 impl RequestLog {
+    pub(crate) fn failure_logging(&self, exit: &FailureExit) -> Arc<dyn FailureLogging> {
+        let proxy = exit.logging(&self.state);
+        match &self.attempt {
+            None => proxy,
+            Some(original) => Arc::new(Refusal {
+                proxy,
+                attempt: Arc::clone(original),
+                claimed: AtomicBool::new(false),
+            }),
+        }
+    }
+
     // The proxy needs its own details, but a queued attempt still claims failure on the original.
     pub(crate) async fn after_cancel(&mut self, exit: &SuccessExit, server: &ServerState) -> bool {
         let callbacks = Arc::clone(&exit.handler);

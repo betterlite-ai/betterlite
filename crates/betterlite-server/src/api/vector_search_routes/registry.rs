@@ -149,13 +149,31 @@ impl Stores {
                 session_teams: self.users.as_ref(),
             };
             let assertion = assert_can_access_vector_store(&access, &store, key, None);
-            tracked_lookup(&self.reads, "vector_store_access", assertion)
-                .await
-                .map_err(|_elapsed| Box::new(super::timeout_response()))?
-                .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
+            Box::pin(tracked_lookup(
+                &self.reads,
+                "vector_store_access",
+                assertion,
+            ))
+            .await
+            .map_err(|_elapsed| Box::new(super::timeout_response()))?
+            .map_err(|error| Box::new(detail_response(error.status(), &error.detail())))?;
         }
         data.extend(registration(&store).map_err(|_error| Box::new(internal_error()))?);
         Ok(())
+    }
+
+    pub(crate) fn file_access(&self) -> FileAccess {
+        FileAccess {
+            database: self.database.as_ref().map(|held| PostgresVectorDatabase {
+                stores: held.stores.clone(),
+            }),
+            teams: Arc::clone(&self.teams),
+            reads: ReadContext {
+                default_deadline_seconds: self.reads.default_deadline_seconds,
+                tracker: Arc::clone(&self.reads.tracker),
+                tasks: self.reads.tasks.clone(),
+            },
+        }
     }
 }
 
@@ -185,22 +203,6 @@ pub(crate) struct FileAccess {
     database: Option<PostgresVectorDatabase>,
     teams: Arc<TeamLookup>,
     reads: ReadContext,
-}
-
-impl Stores {
-    pub(crate) fn file_access(&self) -> FileAccess {
-        FileAccess {
-            database: self.database.as_ref().map(|held| PostgresVectorDatabase {
-                stores: held.stores.clone(),
-            }),
-            teams: Arc::clone(&self.teams),
-            reads: ReadContext {
-                default_deadline_seconds: self.reads.default_deadline_seconds,
-                tracker: Arc::clone(&self.reads.tracker),
-                tasks: self.reads.tasks.clone(),
-            },
-        }
-    }
 }
 
 #[async_trait]

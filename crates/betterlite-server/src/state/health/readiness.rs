@@ -75,6 +75,7 @@ impl AdmissionCounter for AdmissionMetrics {
             self.0
                 .get(name)
                 .and_then(|metric| metric.series(&[]))
+                .as_ref()
                 .map_or(0, sample_count)
         };
         let rejected = self
@@ -82,7 +83,7 @@ impl AdmissionCounter for AdmissionMetrics {
             .get("litellm_admission_rejected_requests_total")
             .into_iter()
             .flat_map(|metric| metric.series_in_use_order())
-            .map(|(_labels, sample)| sample_count(sample))
+            .map(|(_labels, sample)| sample_count(&sample))
             .fold(0_u64, u64::saturating_add);
         AdmissionCounters {
             admitted: value("litellm_admission_admitted_requests"),
@@ -92,7 +93,7 @@ impl AdmissionCounter for AdmissionMetrics {
     }
 }
 
-fn sample_count(sample: Sample) -> u64 {
+fn sample_count(sample: &Sample) -> u64 {
     let MetricValue::Finite(number) = sample.total else {
         return 0;
     };

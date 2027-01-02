@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,7 +16,7 @@ use betterlite_sdk::router_completion::ports::{ReasoningSteps, StreamWrappers};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, Deployment, RouterStream, StreamTakeover,
 };
-use tokio::sync::{Barrier, Notify};
+use tokio::sync::{Barrier, Notify, OnceCell};
 use tokio::time::timeout;
 
 use super::{UNREACHABLE, chat, logging, memory_cache, proxy, serving};
@@ -55,7 +55,7 @@ struct Overlap {
     inner: Arc<dyn StreamWrappers>,
     lookups: Barrier,
     wrapped: Notify,
-    shadow: OnceLock<JsonObject>,
+    shadow: OnceCell<JsonObject>,
 }
 
 #[async_trait]
@@ -144,7 +144,7 @@ async fn a_concurrent_silent_model_replay_keeps_the_primary_cache_key_header() {
         inner: Arc::clone(&parts.streams),
         lookups: Barrier::new(2),
         wrapped: Notify::new(),
-        shadow: OnceLock::new(),
+        shadow: OnceCell::new(),
     });
     parts.metadata = Arc::<Overlap>::clone(&overlap);
     parts.streams = Arc::<Overlap>::clone(&overlap);

@@ -18,7 +18,7 @@ use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure
 use betterlite_http::error::StreamReadError;
 use betterlite_models::decisions::Json as RoutedJson;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::chat::{ChatRequest, RequestError, deployment::ChatDeployment};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_router::deployment_identity::spec::DEFAULT_FLAGS;
 use betterlite_sdk::call_setup::RequestMap;
@@ -83,18 +83,11 @@ struct ChatOverrides {
     timeout: Option<Duration>,
 }
 impl GatewayChatCompletion {
-    async fn exchange(
+    fn deployment(
         &self,
         arguments: &CompletionArguments,
-        mode: CallMode,
-    ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
-        let (request, overrides) = chat_request(&arguments.fields)?;
-        // the bridge always names a model; a call without one has nothing to route
-        if request.model.is_none() {
-            return Err(GatewayChatError::NotFound {
-                model: String::new(),
-            });
-        }
+        overrides: ChatOverrides,
+    ) -> Result<ChatDeployment, GatewayChatError> {
         let mut routed: RequestMap = converted(&arguments.fields)
             .map_err(|class| GatewayChatError::Convert(CallError::from(class)))?;
         routed_model_info(&mut routed);
@@ -120,6 +113,22 @@ impl GatewayChatCompletion {
             deployment.timeout = timeout;
             deployment.timeout_seconds = timeout.as_secs_f64();
         }
+        Ok(deployment)
+    }
+
+    async fn exchange(
+        &self,
+        arguments: &CompletionArguments,
+        mode: CallMode,
+    ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
+        let (request, overrides) = chat_request(&arguments.fields)?;
+        // the bridge always names a model; a call without one has nothing to route
+        if request.model.is_none() {
+            return Err(GatewayChatError::NotFound {
+                model: String::new(),
+            });
+        }
+        let deployment = self.deployment(arguments, overrides)?;
         let control = self.calls.prepare(&request)?;
         let input = ChatCallInput {
             deployment,
