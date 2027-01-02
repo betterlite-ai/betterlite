@@ -24,6 +24,8 @@ pub(crate) enum SessionError {
     Client(#[from] CompletionSessionError),
     #[error("the anthropic credentials could not be read: {0}")]
     Credentials(#[from] ConfigError),
+    #[error("the anthropic prompt caching settings could not be read: {0}")]
+    PromptCaching(#[source] ConfigError),
     #[error("the model cost map could not be read: {0}")]
     CostMap(#[from] ModelCostMapError),
     #[error("the bundled catalog could not be read: {0}")]
@@ -43,6 +45,7 @@ impl From<SessionError> for PyErr {
             SessionError::Json(_) => PyValueError::new_err(error.to_string()),
             SessionError::Client(_)
             | SessionError::Credentials(_)
+            | SessionError::PromptCaching(_)
             | SessionError::CostMap(_)
             | SessionError::Catalog(_)
             | SessionError::CatalogJson(_)

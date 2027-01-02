@@ -1,0 +1,126 @@
+#![cfg(test)]
+
+use std::time::Duration;
+
+use betterlite_config::sections::prompt_cache_accounting::{CacheTtl, Settings};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::{Extra, Json};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use rstest::rstest;
+
+use super::MessagesCore;
+
+const ENABLED: &str =
+    r#"{"environment":{},"api_key":"sk-test","prompt_caching":{"enabled":true,"ttl":"1h"}}"#;
+const DISABLED: &str =
+    r#"{"environment":{},"api_key":"sk-test","prompt_caching":{"enabled":false}}"#;
+const SYSTEM: &str = r#"[{"type":"text","text":"be brief"}]"#;
+const TURNS: &str = r#"[
+    {"role":"user","content":[{"type":"text","text":"question"}]},
+    {"role":"assistant","content":[{"type":"text","text":"answer"}]}
+]"#;
+
+#[rstest]
+#[case::one_hour(ENABLED, true, Some(CacheTtl::OneHour))]
+#[case::unknown_ttl(
+    r#"{"environment":{},"prompt_caching":{"enabled":true,"ttl":"10m"}}"#,
+    true,
+    None
+)]
+#[case::environment(
+    r#"{"environment":{"LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING":"TrUe","LITELLM_ANTHROPIC_PROMPT_CACHING_TTL":"5m"}}"#,
+    true,
+    Some(CacheTtl::FiveMinutes)
+)]
+#[case::empty_environment(r#"{"environment":{}}"#, false, None)]
+#[case::wire_overrides_environment(
+    r#"{"environment":{"LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING":"true","LITELLM_ANTHROPIC_PROMPT_CACHING_TTL":"1h"},"prompt_caching":{"enabled":false,"ttl":null}}"#,
+    false,
+    None
+)]
+fn session_cache_settings(
+    #[case] wire: &str,
+    #[case] enabled: bool,
+    #[case] ttl: Option<CacheTtl>,
+) {
+    let session = MessagesCore::build(wire, SecretLookup::environment_only()).unwrap();
+    assert_eq!(session.prompt_caching, Settings { enabled, ttl });
+}
+
+async fn posted(wire: &str, forwarded: &str) -> Extra {
+    let session = MessagesCore::build(wire, SecretLookup::environment_only()).unwrap();
+    let server = serve(
+        reply("200 OK", &[], r#"{"type":"message"}"#),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let address = server.address;
+    let payload = format!(
+        r#"{{
+            "request":{{
+                "model":"claude-sonnet-4-5",
+                "messages":{TURNS},
+                "system":{SYSTEM},
+                "max_tokens":16,
+                "api_base":"http://{address}"
+            }},
+            "forwarded":{forwarded}
+        }}"#
+    );
+    session.messages(&payload).await.unwrap();
+    let request = server.finish().unwrap();
+    assert_eq!(request.line, "POST /v1/messages HTTP/1.1");
+    serde_json::from_str(&request.body).unwrap()
+}
+
+#[tokio::test]
+async fn wire_enables_system_and_last_turn_on_the_provider_request() {
+    let body = posted(ENABLED, "{}").await;
+    let system: Json = serde_json::from_str(
+        r#"[{"type":"text","text":"be brief","cache_control":{"type":"ephemeral","ttl":"1h"}}]"#,
+    )
+    .unwrap();
+    let turns: Json = serde_json::from_str(
+        r#"[
+            {"role":"user","content":[{"type":"text","text":"question"}]},
+            {"role":"assistant","content":[{"type":"text","text":"answer","cache_control":{"type":"ephemeral","ttl":"1h"}}]}
+        ]"#,
+    ).unwrap();
+    assert_eq!(body.get("system"), Some(&system));
+    assert_eq!(body.get("messages"), Some(&turns));
+    assert!(!body.contains_key("prompt_caching"));
+}
+
+#[tokio::test]
+async fn forwarded_point_marks_only_the_user_on_the_provider_request() {
+    let forwarded = r#"{"cache_control_injection_points":[{"location":"message","role":"user"}]}"#;
+    let body = posted(DISABLED, forwarded).await;
+    let turns: Json = serde_json::from_str(
+        r#"[
+            {"role":"user","content":[{"type":"text","text":"question","cache_control":{"type":"ephemeral"}}]},
+            {"role":"assistant","content":[{"type":"text","text":"answer"}]}
+        ]"#,
+    ).unwrap();
+    assert_eq!(body.get("messages"), Some(&turns));
+    assert_eq!(
+        body.get("system"),
+        Some(&serde_json::from_str::<Json>(SYSTEM).unwrap())
+    );
+    assert!(!body.contains_key("cache_control_injection_points"));
+}
+
+#[tokio::test]
+async fn unmatched_configured_point_does_not_trigger_a_second_pass() {
+    let forwarded = r#"{"cache_control_injection_points":[{"location":"message","index":2}]}"#;
+    let body = posted(ENABLED, forwarded).await;
+    assert_eq!(
+        body.get("messages"),
+        Some(&serde_json::from_str::<Json>(TURNS).unwrap())
+    );
+    assert_eq!(
+        body.get("system"),
+        Some(&serde_json::from_str::<Json>(SYSTEM).unwrap())
+    );
+    assert!(!body.contains_key("cache_control_injection_points"));
+}

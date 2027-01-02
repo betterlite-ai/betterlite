@@ -1,10 +1,12 @@
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_config::sections::Section as _;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_credentials::Settings as CredentialSettings;
+use betterlite_config::sections::prompt_cache_accounting::{Raw, Settings, ttl_from_setting};
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
@@ -12,10 +14,6 @@ use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_call::seams::{McpExpansion, MessagesNativeCallSeams};
-use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
-use betterlite_core::api::messages_native_execute::seams::{
-    CacheControlHook, CacheControlOutcome, CacheControlRequest,
-};
 use betterlite_core::api::messages_reasoning_route::seams::{
     BridgeOutcome, BridgePolicy, BridgeRequest,
 };
@@ -24,9 +22,11 @@ use betterlite_core::responses_bridge::ModelInfoError;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::cache::CacheInjection;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
@@ -41,8 +41,10 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::completion::setup::outbound_client;
 
-use super::convert::{MessagesAnswer, SessionWire, answer_of, lend_credentials};
+use super::convert::{MessagesAnswer, PromptCaching, SessionWire, answer_of, lend_credentials};
 use super::error::SessionError;
+
+mod tests;
 
 // One Python messages session: the host every call of it sends with, its secret reader and the key it lends.
 pub(crate) struct MessagesCore {
@@ -51,6 +53,23 @@ pub(crate) struct MessagesCore {
     pub(crate) use_bearer_for_custom_base: bool,
     // the key the session settings name, lent to a call whose payload carries none
     api_key: Option<SecretString>,
+    prompt_caching: Settings,
+}
+
+fn cache_settings(
+    wire: Option<&PromptCaching>,
+    environment: &BTreeMap<String, String>,
+) -> Result<Settings, SessionError> {
+    match wire {
+        Some(caching) => Ok(Settings {
+            enabled: caching.enabled,
+            ttl: caching.ttl.as_deref().and_then(ttl_from_setting),
+        }),
+        // Router sessions have no Python module settings, so they use the same defaults as the gateway.
+        None => Raw::default()
+            .convert(environment)
+            .map_err(SessionError::PromptCaching),
+    }
 }
 
 impl MessagesCore {
@@ -65,8 +84,8 @@ impl MessagesCore {
         let source = Arc::new(serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?);
         let catalog = ModelCatalog::parse(&bytes, UnknownFields::Reject).unwrap_or_default();
         let patterns = CandidatePatterns::new()?;
-        let api_key = wire.api_key;
         Ok(Self {
+            prompt_caching: cache_settings(wire.prompt_caching.as_ref(), &environment)?,
             secrets: LiveSecrets {
                 lookup: Arc::new(lookup),
                 environment: Arc::new(AsyncMutex::new(environment.clone())),
@@ -91,7 +110,7 @@ impl MessagesCore {
                 },
                 budgets: Budgets::default(),
             },
-            api_key,
+            api_key: wire.api_key,
         })
     }
 
@@ -128,11 +147,17 @@ impl MessagesCore {
             runtime: &self.host.source,
             packaged: &self.host.packaged,
         };
+        let keys = Mutex::new(ModelCostKeys::default());
+        let cache = CacheInjection {
+            host: &self.host,
+            keys: &keys,
+            settings: self.prompt_caching,
+        };
         let seams = MessagesNativeCallSeams {
             selector: self,
             provider: &self.host,
             bridge: self,
-            cache: self,
+            cache: &cache,
             mcp: self,
             catalogs: &catalogs,
         };
@@ -140,20 +165,6 @@ impl MessagesCore {
             .dispatch(input, self)
             .await
             .map(|dispatched| dispatched.outcome)
-    }
-}
-
-// B4126 owns the cache-control injection; until it lands this hook hands the request back unchanged.
-impl CacheControlHook for MessagesCore {
-    #[cfg_attr(test, mutants::skip)]
-    fn maybe_inject_cache_control(
-        &self,
-        request: CacheControlRequest<'_>,
-    ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-        Ok(CacheControlOutcome {
-            messages: request.messages.to_vec(),
-            system: request.system.cloned(),
-        })
     }
 }
 

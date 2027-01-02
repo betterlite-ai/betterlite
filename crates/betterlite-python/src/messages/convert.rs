@@ -18,12 +18,19 @@ const MCP_UNBUILT: &str = "the litellm_proxy MCP gateway expansion is not built 
 const RESPONSES_UNBUILT: &str = "the responses API bridge for anthropic messages is not built yet";
 const CHAT_UNBUILT: &str = "the chat completions bridge for anthropic messages is not built yet";
 
-// The session settings text: the environment its client and credentials read, and the key every call of it runs with.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct SessionWire {
     pub(crate) environment: Option<BTreeMap<String, String>>,
     pub(crate) api_key: Option<SecretString>,
+    pub(crate) prompt_caching: Option<PromptCaching>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PromptCaching {
+    pub(crate) enabled: bool,
+    pub(crate) ttl: Option<String>,
 }
 
 // What one call answers: the provider's own response object, or the stream of its server-sent event bytes.
