@@ -78,13 +78,11 @@ impl OwnRoute {
                     .or_else(|| field("messages"))
                     .unwrap_or_else(|| text("default-message-value")),
             ),
-            // the JEV classifier always sends its state as text
             Self::Decisions => Some(
                 field("state")
                     .or_else(|| field("input"))
                     .unwrap_or_else(|| text("")),
             ),
-            // the caller wrote the upload's content hash into metadata, as function_setup does
             Self::Transcription => {
                 if let Some(Json::Object(metadata)) = request.get("metadata")
                     && let Some(Json::Text(checksum)) = metadata.get("file_checksum")

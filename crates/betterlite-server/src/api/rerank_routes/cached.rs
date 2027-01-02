@@ -106,7 +106,6 @@ pub(super) async fn resolved(
     identity.resolve(&provider).await
 }
 
-// set_hidden_params: get_api_base over the answer's model, get_llm_provider's live base first when the call names none
 pub(crate) fn stamp_deployment(
     response: &mut RerankResponse,
     lookup: &RuntimeApiBase,

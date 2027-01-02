@@ -40,7 +40,6 @@ impl AudioExecutor {
         };
         let (exits, logging) = match opened {
             Some((call, state)) => (Some(call), state),
-            // the caller's logging object logs this attempt, so the handlers write onto a state nothing logs
             None => {
                 let redactor = &server.executor.redactor;
                 let model = &picked.0.litellm_model;

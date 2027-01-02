@@ -132,7 +132,6 @@ impl ImageExecutor {
             .map(|handle| self.attempts.stamp(handle, &request.args, call_type))
             .transpose()
             .map_err(|error| GenericError::from(error.class))?;
-        // litellm.aimage_generation's @client builds its logging object before get_llm_provider resolves the model
         let own = if request.call_type == GENERATE {
             let (server, entered) = (&self.provider.server, self.clock.now());
             let opened =

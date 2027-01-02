@@ -134,7 +134,6 @@ impl DirectRerank {
         };
         stamp_identity(lent, &identity);
         call.replayed = Some((identity.model, end));
-        // the caching handler marks the hit before update_response_metadata, and the replay's read time is no provider call
         let hidden = &mut response.hidden_params;
         hidden.insert("cache_hit".to_owned(), Json::Bool(true));
         hidden.remove("_response_ms");

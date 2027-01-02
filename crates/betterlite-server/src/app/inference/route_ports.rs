@@ -137,7 +137,6 @@ impl RerankTarget {
         logging: Option<&LoggingHandle>,
         args: AsyncRerankArgs,
     ) -> Result<RerankResponse, CallError> {
-        // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
         let raised = |exception: RerankException| {
             let mut class = exception.class;
             set_class_message(&mut class, exception.message);

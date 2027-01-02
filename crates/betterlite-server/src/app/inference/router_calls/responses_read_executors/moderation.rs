@@ -53,7 +53,6 @@ pub(super) fn executor(
 impl GenericCallExecutor for ModerationExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let start = self.parts.runtime.now();
-        // the moderation handler hands route_request no logging object, so litellm.amoderation's @client builds one before it reads the deployment
         let opened = self
             .own
             .open_unhanded(&self.server, &request, OwnRoute::Moderation, start);

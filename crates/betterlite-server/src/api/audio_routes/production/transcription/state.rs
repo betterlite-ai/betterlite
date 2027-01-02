@@ -11,7 +11,6 @@ use super::ServerTranscription;
 use super::error::DispatchFailure;
 
 impl ServerTranscription<'_> {
-    // a handler awaits with the call's state borrowed mutably, so the slot holds a blank state until the handler puts it back
     pub(super) fn lent(&self) -> Result<LoggingState, DispatchFailure> {
         lend(&self.state.executor.redactor, self.logging).map_err(|error| {
             DispatchFailure::Provider {
