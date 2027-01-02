@@ -23,6 +23,15 @@ pub(super) const EMPTY: Case = (
     r#"{"keyword_tier_rules":[{"keywords":[],"tier":"SIMPLE"}]}"#,
     r#"[{"type":"too_short","loc":["body","complexity_router_config","keyword_tier_rules",0,"keywords"],"msg":"List should have at least 1 item after validation, not 0"}]"#,
 );
+pub(super) const INDEXED_RULES: Case = (
+    r#"{"keyword_tier_rules":[{"keywords":["hello"],"tier":"SIMPLE"},{"keywords":[]},{"keywords":[" "],"tier":"MEDIUM"}],"match_threshold":2}"#,
+    r#"[
+        {"type":"too_short","loc":["body","complexity_router_config","keyword_tier_rules",1,"keywords"],"msg":"List should have at least 1 item after validation, not 0"},
+        {"type":"missing","loc":["body","complexity_router_config","keyword_tier_rules",1,"tier"],"msg":"Field required"},
+        {"type":"value_error","loc":["body","complexity_router_config","keyword_tier_rules",2],"msg":"Invalid classifier settings"},
+        {"type":"less_than_equal","loc":["body","complexity_router_config","match_threshold"],"msg":"Input exceeds the allowed maximum"}
+    ]"#,
+);
 pub(super) const BUFFER: Case = (
     r#"{"context_window_escalation_buffer":0}"#,
     r#"[{"type":"greater_than","loc":["body","complexity_router_config","context_window_escalation_buffer"],"msg":"Input should be greater than 0"}]"#,

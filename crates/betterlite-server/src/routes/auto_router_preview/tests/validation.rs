@@ -32,6 +32,7 @@ use super::{Json, bad, empty_config, rstest, send, state_for};
 #[case::heuristic_high(bad::HEURISTIC_HIGH)]
 #[case::hybrid_low(bad::HYBRID_LOW)]
 #[case::hybrid_high(bad::HYBRID_HIGH)]
+#[case::indexed_rules(bad::INDEXED_RULES)]
 #[tokio::test]
 async fn auto_router_preview_boundaries(#[case] input: bad::Case) {
     let (config, expected) = input;
