@@ -131,7 +131,10 @@ pub struct Registration {
 
 impl Registration {
     #[must_use]
-    pub fn manager_slot<Manager: Send + Sync + 'static>(&self) -> Arc<OnceCell<Manager>> {
+    pub fn manager_slot<Manager>(&self) -> Arc<OnceCell<Manager>>
+    where
+        Manager: Send + Sync + 'static,
+    {
         Arc::clone(
             self.managers
                 .lock()
