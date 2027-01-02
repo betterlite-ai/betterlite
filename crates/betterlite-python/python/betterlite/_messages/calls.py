@@ -50,10 +50,13 @@ def call_settings() -> dict[str, JsonValue]:
     return configured
 
 
-# the session settings text: the key the caller or the module names, else the environment
 def session_settings(api_key: str | None) -> str:
     key: JsonValue = api_key if api_key is not None else read_settings(("api_key",))["api_key"]
-    settings: dict[str, JsonValue] = {"api_key": key}
+    caching: dict[str, JsonValue] = {
+        "enabled": JSON.validate_python(betterlite.enable_anthropic_prompt_caching),
+        "ttl": JSON.validate_python(betterlite.anthropic_prompt_caching_ttl),
+    }
+    settings: dict[str, JsonValue] = {"api_key": key, "prompt_caching": caching}
     return json.dumps(settings)
 
 

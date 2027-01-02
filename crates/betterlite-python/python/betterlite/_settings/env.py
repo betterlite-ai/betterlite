@@ -95,7 +95,8 @@ def load_env_file() -> None:
 
 def env_settings() -> EnvSettings:
     load_env_file()
-    ttl_env = _env_text(_TTL_VARIABLE)
+    caching = os.environ.get("LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING")
+    ttl_env = os.environ.get(_TTL_VARIABLE)
     ttl = ttl_env if ttl_env in _CACHING_TTLS else None
     return EnvSettings(
         mode=env_str("LITELLM_MODE", _DEV_MODE),
@@ -105,7 +106,7 @@ def env_settings() -> EnvSettings:
         chat_url=env_bool("LITELLM_USE_CHAT_COMPLETIONS_URL_FOR_ANTHROPIC_MESSAGES"),
         route_responses=env_bool("LITELLM_ROUTE_ALL_CHAT_OPENAI_TO_RESPONSES"),
         gemini_setup=env_bool("LITELLM_GEMINI_LIVE_DEFER_SETUP"),
-        prompt_caching=env_bool("LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING"),
+        prompt_caching=caching is not None and caching.lower() == "true",
         ttl_env=ttl_env,
         ttl=ttl,
         default_soft_budget=env_number("DEFAULT_SOFT_BUDGET", 50.0, float),
