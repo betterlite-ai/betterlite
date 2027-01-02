@@ -16,7 +16,7 @@ config: |-
       model_info: {supports_vision: false}
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-judge}
     - model_name: judge
-      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge, input_cost_per_token: 0.000001, output_cost_per_token: 0.000002}
     - model_name: decision
       litellm_params: {model: typesafe/jev-latest, api_base: "{{upstream}}", api_key: sk-decision}
     - model_name: vectors
@@ -31,6 +31,7 @@ setup:
   users: [{user_id: preview-owner}]
   keys:
     - {token: sk-owner, user_id: preview-owner, role: proxy_admin}
+    - {token: sk-unrelated, user_id: preview-owner, role: proxy_admin}
 steps:
   - name: classify-once-under-the-virtual-key
     request:
@@ -61,6 +62,19 @@ steps:
       body: whole
       headers: [content-type]
       upstream_headers: [authorization, content-type]
+  # The matching HTTP accounting test drains the spend queue before checking these two balances.
+  - name: owner-spend-after-classifier
+    request:
+      method: GET
+      path: /key/info
+      headers: {authorization: Bearer sk-owner}
+    capture: [{name: owner-spend, pointer: /body/info/spend}]
+  - name: unrelated-spend-after-classifier
+    request:
+      method: GET
+      path: /key/info
+      headers: {authorization: Bearer sk-unrelated}
+    capture: [{name: unrelated-spend, pointer: /body/info/spend}]
   - name: caller-embedding-match
     request: &semantic
       method: POST

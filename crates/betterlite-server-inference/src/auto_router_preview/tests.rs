@@ -9,7 +9,7 @@ const TURN: &str = r#""messages":[{"role":"user","content":" hi "}],"system":nul
 #[rstest]
 #[case::prompt(r#""prompt":" hi ""#, ASK)]
 #[case::turn(TURN, ASK)]
-#[case::blocks(r#""messages":[{"role":"other","content":[{}],"extra":true},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]"#, r#"{"messages":[{"role":"other","content":[{}],"extra":true},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]}"#)]
+#[case::blocks(r#""messages":[{"role":"other","content":[{}],"extra":true,"tool_call_id":15},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]"#, r#"{"messages":[{"role":"other","content":[{}],"extra":true,"tool_call_id":15},{"role":"assistant","content":null}],"tools":[],"system":[{"text":"s"}]}"#)]
 #[case::missing_content(
     r#""messages":[{"role":"assistant"}],"system":"s""#,
     r#"{"messages":[{"role":"assistant"}],"system":"s"}"#

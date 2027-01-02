@@ -38,4 +38,6 @@ async fn auto_router_preview_boundaries() {
     assert!(matches!(denied.traffic, Err(FixtureError::NoRequest)));
     assert!(denied.spend.key_list_transactions.is_empty());
 }
+mod admin;
 mod fallback;
+mod revocation;

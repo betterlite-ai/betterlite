@@ -12,6 +12,7 @@ use betterlite_db::{
 use betterlite_http_fixture::{
     error::FixtureError, reply::reply, request::Request, server::serve_each,
 };
+use betterlite_models::key_digest::hashing::hash_token;
 use futures_util::{
     FutureExt as _,
     future::{Either, select},
@@ -19,7 +20,7 @@ use futures_util::{
 use std::time::Duration;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 use tokio::{
-    io::AsyncReadExt as _,
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -107,8 +108,36 @@ pub(super) async fn member(mode: &str, scenario: Scenario) -> Observation {
         db.execute(r#"UPDATE "LiteLLM_TeamTable" SET spend=2 WHERE team_id='t'"#)
             .await;
     }
+    let config = format!(
+        r#"{{{mode},"tiers":{{"SIMPLE":"small","MEDIUM":"small","COMPLEX":"large","REASONING":"large"}}}},"team_id":"t""#
+    );
+    let replies = replies_for(mode, scenario);
+    Box::pin(observe(db, MEMBER, &config, replies)).await
+}
+
+pub(super) async fn admin() -> Observation {
+    let owner = hash_token("sk-owner");
+    let other = hash_token("sk-unrelated");
+    let sql = format!(
+        r#"
+    INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('preview-owner','proxy_admin');
+    INSERT INTO "LiteLLM_VerificationToken" (token,user_id,models) VALUES
+    ('{owner}','preview-owner','{{}}'), ('{other}','preview-owner','{{}}')"#
+    );
+    let db = CatalogDatabase::open(8).await;
+    db.execute(&sql).await;
+    let actor =
+        format!(r#"{{"user_id":"preview-owner","user_role":"proxy_admin","api_key":"{owner}"}}"#);
+    let config = format!(
+        r#"{{{CLASSIFY},"tiers":{{"SIMPLE":"small","MEDIUM":"small","COMPLEX":"large","REASONING":"large"}}}}"#
+    );
+    let replies = replies_for(CLASSIFY, Scenario::Allowed);
+    Box::pin(observe(db, &actor, &config, replies)).await
+}
+
+fn replies_for(mode: &str, scenario: Scenario) -> Vec<Vec<u8>> {
     let answer = |body| reply("200 OK", &[("content-type", "application/json")], body);
-    let replies = if matches!(scenario, Scenario::QueryFailure) {
+    if matches!(scenario, Scenario::QueryFailure) {
         let body =
             r#"{"error":{"message":"embedding unavailable","type":"invalid_request_error"}}"#;
         let error = reply(
@@ -121,13 +150,18 @@ pub(super) async fn member(mode: &str, scenario: Scenario) -> Observation {
         vec![answer(VECTOR); 3]
     } else {
         vec![answer(CHAT)]
-    };
+    }
+}
+
+async fn observe(
+    db: CatalogDatabase,
+    actor: &str,
+    config: &str,
+    replies: Vec<Vec<u8>>,
+) -> Observation {
     let provider = serve_each(replies).unwrap();
     let state = Box::pin(gateway(&db, provider.address)).await;
-    let config = format!(
-        r#"{{{mode},"tiers":{{"SIMPLE":"small","MEDIUM":"small","COMPLEX":"large","REASONING":"large"}}}},"team_id":"t""#
-    );
-    let (status, body) = Box::pin(send(&state, MEMBER, &config)).await;
+    let (status, body) = Box::pin(send(&state, actor, config)).await;
     let spend = drain(&state).await;
     let traffic = tokio::task::spawn_blocking(move || provider.finish())
         .await
@@ -150,14 +184,19 @@ async fn started(listener: &TcpListener) -> TcpStream {
     stream
 }
 
-pub(super) async fn interrupted() -> (SpendUpdateTransactions, bool, usize) {
+const STALLED: &str = r#"{"classifier_type":"llm","classifier_llm_config":{"model":"judge","timeout_ms":60000},"tiers":{"SIMPLE":"small","COMPLEX":"large"}},"team_id":"t""#;
+
+async fn stalled() -> (CatalogDatabase, TcpListener, Arc<ServerState>) {
     let db = CatalogDatabase::open(8).await;
     db.execute(ROWS).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = Box::pin(gateway(&db, listener.local_addr().unwrap())).await;
-    let config =
-        format!(r#"{{{CLASSIFY},"tiers":{{"SIMPLE":"small","COMPLEX":"large"}}}},"team_id":"t""#);
-    let request = Box::pin(send(&state, MEMBER, &config));
+    (db, listener, state)
+}
+
+pub(super) async fn interrupted() -> (SpendUpdateTransactions, bool, usize) {
+    let (db, listener, state) = Box::pin(stalled()).await;
+    let request = Box::pin(send(&state, MEMBER, STALLED));
     let Either::Right((stream, pending)) = select(request, Box::pin(started(&listener))).await
     else {
         panic!("request finished before classifier started");
@@ -174,4 +213,22 @@ pub(super) async fn interrupted() -> (SpendUpdateTransactions, bool, usize) {
     drop(state);
     db.close().await;
     (spent, later, buffer.len())
+}
+
+pub(super) async fn revoked() -> (u16, JsonObject) {
+    let (db, listener, state) = Box::pin(stalled()).await;
+    let request = Box::pin(send(&state, MEMBER, STALLED));
+    let Either::Right((mut stream, pending)) = select(request, Box::pin(started(&listener))).await
+    else {
+        panic!("request finished before classifier started");
+    };
+    db.execute(r#"UPDATE "LiteLLM_TeamTable" SET members_with_roles='[]' WHERE team_id='t'"#)
+        .await;
+    let answer = reply("200 OK", &[("content-type", "application/json")], CHAT);
+    stream.write_all(&answer).await.unwrap();
+    let result = pending.await;
+    let _spend = drain(&state).await;
+    drop(state);
+    db.close().await;
+    result
 }

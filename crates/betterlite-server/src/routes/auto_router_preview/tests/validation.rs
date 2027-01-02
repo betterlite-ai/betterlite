@@ -46,3 +46,6 @@ async fn auto_router_preview_boundaries(#[case] input: bad::Case) {
     let saved = format!(r#"{config},"saved_model_id":"missing""#);
     assert_eq!(send(&state, user, &saved).await, (status, body));
 }
+
+mod combined;
+mod fallback;

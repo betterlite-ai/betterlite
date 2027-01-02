@@ -45,7 +45,7 @@ pub(super) const LLM: &str = r#""classifier_type":"llm","classifier_llm_config":
 
 pub(super) const LOCAL: &str = r#""classifier_type":"heuristic""#;
 pub(super) const LIMITED: &str = r#"{"user_role":"proxy_admin","models":["large"]}"#;
-const MODELS: &str = r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini"}},{"model_name":"large","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"judge","litellm_params":{"model":"openai/gpt-4o-mini"}}]"#;
+const MODELS: &str = r#"[{"model_name":"outside","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini","input_cost_per_token":0.000001}},{"model_name":"large","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"judge","litellm_params":{"model":"openai/gpt-4o-mini"}}]"#;
 
 pub(super) struct Judge {
     pub(super) calls: AtomicUsize,
@@ -105,8 +105,16 @@ impl CentralChecksGate for Observe {
 
 pub(super) async fn send(state: &Arc<ServerState>, actor: &str, config: &str) -> (u16, JsonObject) {
     let body = format!(
-        r#"{{"messages":[{{"role":"other","content":[{{}}]}},{{"role":"user","content":[{{}},{{"type":"text","text":"what is 2+2"}}]}}],"complexity_router_config":{config}}}"#
+        r#"{{"messages":[{{"role":"other","content":[{{}}],"tool_call_id":15}},{{"role":"user","content":[{{}},{{"type":"text","text":"what is 2+2"}}]}}],"complexity_router_config":{config}}}"#
     );
+    post_body(state, actor, body).await
+}
+
+pub(super) async fn post_body(
+    state: &Arc<ServerState>,
+    actor: &str,
+    body: String,
+) -> (u16, JsonObject) {
     let context = caller_through_key_stage(actor);
     let bytes = Bytes::from(body);
     let post = Request::post(PATH)
@@ -143,7 +151,7 @@ pub(super) async fn send(state: &Arc<ServerState>, actor: &str, config: &str) ->
     (status, serde_json::from_slice(&data).unwrap())
 }
 
-pub(super) async fn adaptive() -> ModelDeclaration {
+pub(super) async fn adaptive() -> (ModelDeclaration, JsonObject) {
     let state = state_for(&empty_config());
     let _judge = register(&state, false).await;
     let live = state.shared.strategies.get().unwrap();
@@ -167,7 +175,11 @@ pub(super) async fn adaptive() -> ModelDeclaration {
         .unwrap()
         .facts
         .models;
-    facts.pop().unwrap()
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    let config = r#"{"adaptive":true,"adaptive_weights":{"quality":0,"cost":1},"tier_distance_penalty":0,"adaptive_eligible":"all","tiers":{"MEDIUM":"live","COMPLEX":"small"}}"#;
+    let (status, result) = send(&state, ADMIN, config).await;
+    assert_eq!(status, 200, "{result:?}");
+    (facts.pop().unwrap(), result)
 }
 
 pub(super) async fn cross_team() -> (u16, JsonObject) {
@@ -187,4 +199,20 @@ pub(super) async fn cross_team() -> (u16, JsonObject) {
     drop(state);
     db.close().await;
     result
+}
+
+pub(super) async fn restricted() -> (JsonObject, JsonObject) {
+    let db = CatalogDatabase::open(4).await;
+    db.execute(r#"INSERT INTO "LiteLLM_TeamTable" (team_id, models) VALUES ('requested', ARRAY['small','large','judge'])"#).await;
+    let state = db.state(&empty_config());
+    let _judge = register(&state, false).await;
+    let config = r#"{"tiers":{"SIMPLE":"outside"},"keyword_tier_rules":[{"keywords":["2+2"],"tier":"SIMPLE"}]}"#;
+    let (status, global) = send(&state, ADMIN, config).await;
+    assert_eq!(status, 200);
+    let scoped = format!(r#"{config},"team_id":"requested""#);
+    let (team_status, team) = send(&state, ADMIN, &scoped).await;
+    assert_eq!(team_status, 200);
+    drop(state);
+    db.close().await;
+    (global, team)
 }

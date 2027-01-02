@@ -39,7 +39,7 @@ steps:
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body:
         messages:
-          - {role: other, content: [{}], extra: 1}
+          - {role: other, content: [{}], extra: 1, tool_call_id: 15}
           - {role: user, content: [{}, {type: text, text: route-me}]}
         complexity_router_config:
           tiers: {COMPLEX: [strong]}
