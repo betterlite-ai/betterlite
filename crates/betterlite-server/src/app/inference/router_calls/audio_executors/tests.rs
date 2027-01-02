@@ -1,17 +1,17 @@
 #![cfg(test)]
 
 use secrecy::SecretString;
-use std::io::Write as _;
-use std::net::TcpListener;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
@@ -25,11 +25,12 @@ use chrono::{DateTime, FixedOffset};
 use rust_decimal::Decimal;
 
 use super::{EMBED_CONFIG, installed, json_request, proxy_seam};
-use crate::app::inference::attempt_logging::own_call::tests::record_own;
+use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, OwnLog, record_own};
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
 use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
 use crate::app::inference::router_calls::cache_executor;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
+use crate::state::ServerState;
 
 #[tokio::test]
 async fn audio_executors_use_startup_id() {
@@ -132,26 +133,28 @@ impl WrapperClock for Stepping {
     }
 }
 
-// a speech upstream that sends its head, moves the clock a hundred seconds on, then sends the body
-fn delayed_speech(listener: TcpListener, clock: Arc<Stepping>) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let (mut stream, _peer) = listener.accept().unwrap();
-        let _request = read_request(&mut stream).unwrap();
-        let head = b"HTTP/1.1 200 OK\r\ncontent-type: audio/mpeg\r\ncontent-length: 3\r\n\r\n";
-        stream.write_all(head).unwrap();
-        thread::sleep(Duration::from_millis(200));
-        clock.0.fetch_add(100_i64, Ordering::Relaxed);
-        stream.write_all(b"ID3").unwrap();
-    })
+// a speech upstream that reads the request head, sends its own, moves the clock a hundred seconds on, then sends the body
+async fn delayed_speech(listener: TcpListener, clock: Arc<Stepping>) {
+    let (mut stream, _peer) = listener.accept().await.unwrap();
+    let mut head = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+        let read = stream.read(&mut chunk).await.unwrap();
+        assert!(read > 0, "the client closed before its request head");
+        head.extend_from_slice(chunk.get(..read).unwrap());
+    }
+    let answer = b"HTTP/1.1 200 OK\r\ncontent-type: audio/mpeg\r\ncontent-length: 3\r\n\r\n";
+    stream.write_all(answer).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
+    clock.0.fetch_add(100_i64, Ordering::Relaxed);
+    stream.write_all(b"ID3").await.unwrap();
 }
 
-// the body is read before the response metadata, so its delay is in the window, and _response_ms and the logged window close on one reading
-#[tokio::test]
-async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let clock = Arc::new(Stepping(AtomicI64::new(0_i64)));
-    let upstream = delayed_speech(listener, Arc::clone(&clock));
+// the audio executor over one speech deployment at the address, reading the given clock, with its own log recorded
+fn speech_executor(
+    address: SocketAddr,
+    clock: Arc<Stepping>,
+) -> (Arc<ServerState>, Arc<AudioExecutor>, Arc<OwnLog>) {
     let state = installed(&format!(
         "model_list:
   - model_name: voice
@@ -164,6 +167,34 @@ async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
     let (mut audio, entries) = audio_executors(&state, &seam, picker).unwrap();
     drop(entries);
     Arc::get_mut(&mut audio).unwrap().clock = clock;
+    (state, audio, logged)
+}
+
+// the hidden _response_ms of the logged binary summary, in seconds
+fn response_window(event: &OwnEvent) -> Decimal {
+    let Some(Json::Object(summary)) = &event.response else {
+        panic!("the speech logged no summary: {:?}", event.response);
+    };
+    let Some(Json::Object(hidden)) = summary.get("_hidden_params") else {
+        panic!("the summary has no hidden params: {summary:?}");
+    };
+    let Some(Json::Number(recorded)) = hidden.get("_response_ms") else {
+        panic!("the hidden params have no _response_ms: {hidden:?}");
+    };
+    let millis = recorded.to_string().parse::<Decimal>().unwrap();
+    millis.checked_div(Decimal::from(1000_u32)).unwrap()
+}
+
+// the body is read before the response metadata, so its delay is in the window, and _response_ms and the logged window close on one reading
+#[tokio::test]
+async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let clock = Arc::new(Stepping(AtomicI64::new(0_i64)));
+    let mut serving = JoinSet::new();
+    let upstream = delayed_speech(listener, Arc::clone(&clock));
+    serving.spawn(timeout(Duration::from_secs(10), upstream));
+    let (state, audio, logged) = speech_executor(address, clock);
     let request = GenericRequest {
         call_type: "aspeech".to_owned(),
         args: json_request(
@@ -176,24 +207,16 @@ async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
         panic!("expected the speech bytes");
     };
     assert_eq!(bytes, b"ID3");
+    let served = timeout(Duration::from_secs(10), serving.join_next()).await;
+    served.unwrap().unwrap().unwrap().unwrap();
     drain_tasks(&state).await;
     let successes = logged.successes();
     let [event] = successes.as_slice() else {
         panic!("expected one success, got {}", successes.len());
     };
-    let Some(Json::Object(summary)) = &event.response else {
-        panic!("the speech logged no summary: {:?}", event.response);
-    };
-    let Some(Json::Object(hidden)) = summary.get("_hidden_params") else {
-        panic!("the summary has no hidden params: {summary:?}");
-    };
-    let Some(Json::Number(millis)) = hidden.get("_response_ms") else {
-        panic!("the hidden params have no _response_ms: {hidden:?}");
-    };
-    let window = Decimal::new(millis.as_i64().unwrap(), 3_u32);
+    let window = response_window(event);
     assert!(window > Decimal::from(100_u32), "{window}");
     assert_eq!(event.response_time, window);
-    upstream.join().unwrap();
 }
 
 #[tokio::test]

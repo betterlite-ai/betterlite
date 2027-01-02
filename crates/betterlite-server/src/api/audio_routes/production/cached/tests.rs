@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::logging_state::LoggingState;
@@ -18,8 +18,10 @@ use crate::api::audio_routes::calls::{ServedTranscription, TranscriptionCallInpu
 use crate::api::audio_routes::production::ProviderCall;
 use crate::app::inference::attempt_logging::own_call::tests::{cache_locally, cache_written};
 use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::state::ServerState;
 
 const WHISPER: &str = "model_list:
   - model_name: whisper
@@ -44,27 +46,50 @@ fn picked_ids(slot: &Mutex<LoggingState>) -> [Option<String>; 2] {
     [id(Some(&state.litellm_params)), id(details)]
 }
 
-// the repeated upload's hit writes its read on the call's own state and keeps the deployment the router picked
-#[tokio::test(flavor = "multi_thread")]
-async fn lookup_a_repeated_upload_keeps_the_picked_deployment_id() {
+// a server over one whisper deployment whose router forms caching: true, as cache_responses does
+fn cached_whisper() -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(WHISPER)
     .unwrap();
     let state = state_for(&config);
-    // the router the cache installs forms caching: true, as cache_responses does
     cache_locally(&state, true);
-    let deployment = state.executor.deployments[0].clone();
+    state
+}
+
+// the call's own state with the model_info the router stamped for the picked deployment
+fn stamped_state(state: &ServerState, model: &str) -> LoggingState {
     let redactor = &state.executor.redactor;
-    let model = &deployment.litellm_model;
     let mut stamped =
         logging_state(redactor, "atranscription", model, "", &IndexMap::new()).unwrap();
     let info = JsonObject::from([("id".to_owned(), Json::Text("picked".to_owned()))]);
     stamped
         .litellm_params
         .insert("model_info".to_owned(), Json::Object(info));
-    let slot = Mutex::new(stamped);
+    stamped
+}
+
+// wrapper_async stores the provider's transcript, and the write lands before the repeated upload reads it
+async fn store_transcript(state: &ServerState, attempt: &CacheAttempt, model_id: &str) {
+    let served = ServedTranscription {
+        response: serde_json::from_str(r#"{"text":"hello"}"#).unwrap(),
+        additional_headers: AdditionalHeaders::new(),
+        model_id: model_id.to_owned(),
+        api_base: String::new(),
+        cache_key: None,
+    };
+    store(Some(attempt), &served);
+    cache_written(state).await;
+}
+
+// the repeated upload's hit writes its read on the call's own state and keeps the deployment the router picked
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_a_repeated_upload_keeps_the_picked_deployment_id() {
+    let state = cached_whisper();
+    let deployment = &state.executor.deployments[0];
+    let model = &deployment.litellm_model;
+    let slot = Mutex::new(stamped_state(&state, model));
     let mint = vertex_credential_cache(&state);
     let cache = CacheStepSlot::default();
     let provider = ProviderCall {
@@ -88,20 +113,12 @@ async fn lookup_a_repeated_upload_keeps_the_picked_deployment_id() {
         data: &data,
         upload: &upload,
     };
-    let Lookup::Call(Some(attempt)) = lookup(&provider, Some(&state), &deployment, &call).await
+    let Lookup::Call(Some(attempt)) = lookup(&provider, Some(&state), deployment, &call).await
     else {
         panic!("the first upload misses and keeps its attempt");
     };
-    let served = ServedTranscription {
-        response: serde_json::from_str(r#"{"text":"hello"}"#).unwrap(),
-        additional_headers: AdditionalHeaders::new(),
-        model_id: deployment.model_id.clone(),
-        api_base: String::new(),
-        cache_key: None,
-    };
-    store(Some(attempt.as_ref()), &served);
-    cache_written(&state).await;
-    let Lookup::Hit(_hit) = lookup(&provider, Some(&state), &deployment, &call).await else {
+    store_transcript(&state, &attempt, &deployment.model_id).await;
+    let Lookup::Hit(_hit) = lookup(&provider, Some(&state), deployment, &call).await else {
         panic!("the repeated upload reads the stored answer");
     };
     let picked = Some("picked".to_owned());

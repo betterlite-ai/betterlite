@@ -113,6 +113,16 @@ async fn together_route_uses_its_wire_contract() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    // Together's own handler posts without a logging object, so no provider time and no overhead go out
+    let timing = response.headers();
+    assert!(
+        !timing.contains_key("x-litellm-overhead-duration-ms"),
+        "{timing:?}"
+    );
+    assert!(
+        !timing.contains_key("x-litellm-timing-llm-api-ms"),
+        "{timing:?}"
+    );
     let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     let actual: Json = serde_json::from_slice(&bytes).unwrap();
     let expected: Json = serde_json::from_str(

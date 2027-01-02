@@ -212,10 +212,9 @@ impl RerankOperations for ProxyOperations<'_> {
     ) -> Result<RerankResponse, Box<RawException>> {
         let (provider, model) = (request.provider, request.model);
         if provider == "together_ai" {
-            let entered = self.context.clock.monotonic();
-            let answered = together::send(&self.client, &request).await;
-            timed(logging, self.context.clock, entered);
-            return answered.map_err(|error| error.exception(&request));
+            return together::send(&self.client, &request)
+                .await
+                .map_err(|error| error.exception(&request));
         }
         if request.config == SelectedConfig::VertexAi {
             return self.send_vertex(request, logging).await;
