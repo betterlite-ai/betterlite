@@ -164,12 +164,15 @@ pub(in crate::app::inference) async fn send(
         return Ok(outcome);
     }
     let mut outcome = Box::pin(gateway.send(request, attempt)).await?;
-    if let Some(stored) = cache {
-        if let CallOutcome::Response(Json::Object(body)) = &outcome {
-            stored.store(&stored_chat(body.clone()));
-        } else if let CallOutcome::ChatStream(chat) = &mut outcome {
-            stream::capture(chat, stored, &gateway.target.client.calls.counter, now);
-        }
+    let Some(stored) = cache else {
+        return Ok(outcome);
+    };
+    if let CallOutcome::Response(Json::Object(body)) = &outcome {
+        stored.store(&stored_chat(body.clone()));
+        return Ok(outcome);
+    }
+    if let CallOutcome::ChatStream(chat) = &mut outcome {
+        stream::capture(chat, stored, &gateway.target.client.calls.counter, now);
     }
     Ok(outcome)
 }

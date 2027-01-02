@@ -118,7 +118,7 @@ async fn get_health(app: Router) -> Report {
     request.extensions_mut().insert(master_caller());
     let response = timeout(LIMIT, app.oneshot(request)).await.unwrap().unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 32768_usize).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x8000_usize).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 

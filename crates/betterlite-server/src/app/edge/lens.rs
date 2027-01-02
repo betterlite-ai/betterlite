@@ -102,7 +102,7 @@ fn billing(server: &Arc<ServerState>, chat: Router) -> Billing {
 
 pub(crate) fn inference(
     server: &Arc<ServerState>,
-    routes: &LensRoutesState<PoolDatabase>,
+    route_state: &LensRoutesState<PoolDatabase>,
     chat: Router,
     counter: Arc<Counter>,
 ) -> Inference {
@@ -113,7 +113,7 @@ pub(crate) fn inference(
     };
     Inference {
         billing: Arc::new(billing(server, chat)),
-        keys: Arc::clone(&routes.keys),
+        keys: Arc::clone(&route_state.keys),
         models: Arc::new(RouterModels {
             router: Arc::clone(&router),
         }),

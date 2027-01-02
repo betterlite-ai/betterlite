@@ -9,7 +9,7 @@ use super::super::{
 use super::{ResponsesAttempt, logging::Native, plan::prepare};
 use crate::api::realtime_websocket_route::attempt::tests::{missing, test_log};
 use crate::app::inference::completion_target::{Client, targets::DeploymentPick};
-use crate::app::inference::router_calls::websocket_executors::{WebsocketAttempt, take_state};
+use crate::app::inference::router_calls::websocket_executors::{WebsocketAttempt as _, take_state};
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;

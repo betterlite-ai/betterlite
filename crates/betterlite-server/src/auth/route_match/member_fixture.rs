@@ -213,8 +213,8 @@ pub(super) struct Policy {
     teams: WriterTeamRows,
     cipher: Arc<DbCipher>,
     actor: UserAPIKeyAuth,
-    pub caller: TeamCaller,
-    pub team: LiteLLMTeamTable,
+    pub(super) caller: TeamCaller,
+    pub(super) team: LiteLLMTeamTable,
 }
 
 impl Policy {

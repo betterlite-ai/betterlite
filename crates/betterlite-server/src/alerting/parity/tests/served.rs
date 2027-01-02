@@ -43,7 +43,7 @@ pub(super) const START: f64 = 1_700_000_000.0_f64;
 pub(super) const START_TIMESTAMP: &str = "22:13:20";
 const REQUEST_WAIT: Duration = Duration::from_secs(10_u64);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10_u64);
-const MAX_ANSWER: usize = 1_048_576_usize;
+const MAX_ANSWER: usize = 0x0010_0000_usize;
 // two and a half rounds of the one second periodic flush
 pub(super) const FLUSH_ROUNDS: Duration = Duration::from_millis(2_500_u64);
 
