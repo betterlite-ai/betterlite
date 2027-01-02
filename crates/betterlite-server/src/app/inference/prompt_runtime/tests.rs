@@ -108,7 +108,7 @@ async fn startup_installs_registry_before_the_first_request() {
     app::start(&state).await.unwrap();
     let runtime = state.callback_loggers.prompts.get().unwrap();
     assert_eq!(
-        runtime.configured().await.unwrap()[0].integration_name(),
+        runtime.configured().await.unwrap().managers[0].integration_name(),
         "dotprompt"
     );
     register(&state, &greeting("Hi")).await;
@@ -147,7 +147,7 @@ async fn directory_reaches_factory() {
     let state = configured(&source);
     let runtime = PromptRuntime::for_server(&state);
     add_callback(&state, "dotprompt");
-    let managers = runtime.configured().await.unwrap();
+    let managers = runtime.configured().await.unwrap().managers;
     let [manager] = managers.as_slice() else {
         panic!("dotprompt builds one manager");
     };
@@ -184,7 +184,8 @@ async fn an_unset_directory_reads_no_files() {
     let managers = PromptRuntime::for_server(&state)
         .configured()
         .await
-        .unwrap();
+        .unwrap()
+        .managers;
     let [manager] = managers.as_slice() else {
         panic!("dotprompt builds one manager");
     };
@@ -290,7 +291,7 @@ async fn callbacks_keep_their_configured_order(
     add_callback(&state, expected[0]);
     add_callback(&state, "unrelated");
     add_callback(&state, expected[1]);
-    let managers = runtime.configured().await.unwrap();
+    let managers = runtime.configured().await.unwrap().managers;
     let names: Vec<&str> = managers
         .iter()
         .map(|manager| manager.integration_name())
@@ -303,7 +304,7 @@ async fn callbacks_keep_their_configured_order(
         .unwrap()
         .remove_class_from_list(expected[0], CallbackList::Callbacks);
     assert_eq!(removed, 1);
-    let again = runtime.configured().await.unwrap();
+    let again = runtime.configured().await.unwrap().managers;
     assert_eq!(again.len(), 1);
     assert!(Arc::ptr_eq(&managers[1], &again[0]));
 }

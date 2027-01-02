@@ -5,10 +5,12 @@ pub(crate) mod pre_call;
 pub(crate) mod responses;
 mod router;
 pub(super) mod sdk;
+mod selection;
 pub mod templates;
 mod tests;
 pub mod transport;
 
+use std::collections::BTreeMap;
 use std::slice;
 use std::sync::{Arc, PoisonError, RwLock as CallbackLock, Weak};
 
@@ -16,14 +18,11 @@ use self::files::{CallFactory, Files};
 use betterlite_core::api::prompt_hook_dispatch::hook_call::{
     AsyncPromptCallRequest, PromptCallRequest, async_completion_prompt, get_chat_completion_prompt,
 };
-use betterlite_core::api::prompt_hook_dispatch::{
-    CompatibleLoggerFactory as _, PromptHookDispatch,
-};
+use betterlite_core::api::prompt_hook_dispatch::{CompatibleLoggerFactory, PromptHookDispatch};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::Attribute;
 use betterlite_logging::registry::phases::CallbackList;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
@@ -35,7 +34,9 @@ use betterlite_server_ops::server_registries::vectors::VectorStores;
 use tokio::sync::{RwLock, Semaphore};
 
 use self::managers::SpecManagers;
-use crate::app::callbacks::catalog::prompt_factory::{FactoryManager, PromptLoggerFactory};
+use crate::app::callbacks::catalog::prompt_factory::{
+    FactoryManager, PromptArm, PromptLoggerFactory,
+};
 use crate::proxy_logging::state::callbacks::set_prompt_templates;
 use crate::state::ServerState;
 use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
@@ -50,6 +51,11 @@ pub struct PromptRuntime {
     vector_stores: Arc<VectorStores>,
     managers: SpecManagers,
     files: Files,
+}
+
+struct Callbacks {
+    managers: Vec<FactoryManager>,
+    factory: Arc<CallFactory>,
 }
 
 enum Callback {
@@ -119,14 +125,27 @@ impl PromptRuntime {
         .collect()
     }
 
-    async fn configured(&self) -> Result<Vec<FactoryManager>, PromptRuntimeError> {
+    async fn configured(&self) -> Result<Callbacks, PromptRuntimeError> {
         let mut managers = Vec::new();
+        let mut configured = BTreeMap::new();
         for entry in self.snapshot().await {
             let manager = match entry {
                 Callback::Registered(spec, slot) => {
                     Some(self.managers.manager_for(&spec, &slot).await?)
                 }
-                Callback::Named(name) => self.factory.configured(slice::from_ref(&name)).pop(),
+                Callback::Named(name) => {
+                    if !PromptArm::try_from(name.as_str())
+                        .is_ok_and(PromptArm::custom_prompt_management)
+                    {
+                        continue;
+                    }
+                    configured
+                        .entry(name)
+                        .or_insert_with_key(|key| {
+                            self.factory.configured(slice::from_ref(key)).pop()
+                        })
+                        .clone()
+                }
             };
             if let Some(found) = manager
                 && !managers.iter().any(|known| Arc::ptr_eq(known, &found))
@@ -134,40 +153,14 @@ impl PromptRuntime {
                 managers.push(found);
             }
         }
-        Ok(managers)
-    }
-
-    async fn candidates(
-        &self,
-        input: &mut PromptCallRequest<'_, PromptFactoryError>,
-        logging: &LoggingState,
-    ) -> Result<Vec<FactoryManager>, PromptRuntimeError> {
-        if let Some(selected) = &mut input.manager {
-            self.files.check(selected, None).await?;
-            return Ok(Vec::new());
-        }
-        // A successful prefix initialization bypasses all configured eligibility checks.
-        if self
-            .factory
-            .known_callbacks()
-            .iter()
-            .any(|name| input.model.starts_with(*name) && self.factory.init(name).is_some())
-        {
-            return Ok(Vec::new());
-        }
-        let dynamic = Json::Object(logging.callback_dynamic_params.clone());
-        let mut candidates = Vec::new();
-        for mut manager in self.configured().await? {
-            self.files.check(&mut manager, input.prompt_id).await?;
-            let runs = manager
-                .should_run(input.prompt_id, input.prompt_spec, &dynamic)
-                .unwrap_or(false);
-            candidates.push(manager);
-            if runs || input.prompt_id == Some("") {
-                break;
-            }
-        }
-        Ok(candidates)
+        Ok(Callbacks {
+            managers,
+            factory: Arc::new(CallFactory {
+                files: self.files.clone(),
+                factory: Arc::clone(&self.factory),
+                configured,
+            }),
+        })
     }
 
     async fn dispatch(
@@ -175,14 +168,20 @@ impl PromptRuntime {
         logging: &mut LoggingState,
         mut request: Hook<'_>,
     ) -> Result<ChatCompletionPrompt, PromptRuntimeError> {
-        let input = match &mut request {
-            Hook::Async(hook) => &mut hook.call,
-            Hook::Blocking(call) => call,
+        let (input, tools) = match &mut request {
+            Hook::Async(hook) => (&mut hook.call, hook.tools),
+            Hook::Blocking(call) => (call, None),
         };
-        let mut managers = self.candidates(input, logging).await?;
-        let factory = CallFactory {
-            factory: &self.factory,
-            files: &self.files,
+        let (mut managers, factory) = if let Some(manager) = input.manager.take() {
+            input.manager = Some(self.files.wrap(manager));
+            (Vec::new(), None)
+        } else {
+            let available = self.prepare_managers(logging, input, tools).await?;
+            (available.managers, Some(available.factory))
+        };
+        let resolver: &dyn CompatibleLoggerFactory<PromptFactoryError> = match &factory {
+            None => self.factory.as_ref(),
+            Some(call_factory) => call_factory.as_ref(),
         };
         let mut callbacks = managers.clone();
         let stores = self.vector_stores.store_snapshot();
@@ -190,7 +189,7 @@ impl PromptRuntime {
             logging,
             &mut managers,
             &mut callbacks,
-            &factory,
+            resolver,
             stores.as_ref(),
         );
         match request {

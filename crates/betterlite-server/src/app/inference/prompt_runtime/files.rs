@@ -4,10 +4,9 @@ use super::transport::GenericPromptTransport;
 use betterlite_core::api::prompt_hook_dispatch::{
     CompatibleLoggerFactory, PromptCheckError, PromptManager,
 };
-use betterlite_models::decisions::Json;
 use betterlite_models::generic_prompt_api::manager::GenericPromptManager;
+use std::collections::BTreeMap;
 
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::prompt_contracts::StandardCallbackDynamicParams;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::dotprompt_compilation::init::manager::DotpromptManager;
@@ -20,7 +19,6 @@ use tokio_util::task::TaskTracker;
 
 use crate::app::callbacks::catalog::prompt_factory::{FactoryManager, PromptLoggerFactory};
 use betterlite_core::api::responses_provider_selection::prompting::PromptFactoryError;
-use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
 
 const GENERIC: &str = GenericPromptManager::<GenericPromptTransport>::INTEGRATION_NAME;
 
@@ -30,47 +28,23 @@ pub(super) struct Files {
     pub(super) tracker: TaskTracker,
 }
 
-// Dispatch checks eligibility synchronously, so compute it on the blocking pool first.
-struct Checked {
+struct BlockingManager {
     manager: FactoryManager,
     files: Files,
-    // Store failed reads as false so dispatch never retries directory access on the executor.
-    eligible: bool,
 }
 
 impl Files {
-    pub(super) async fn check(
-        &self,
-        manager: &mut FactoryManager,
-        id: Option<&str>,
-    ) -> Result<(), PromptRuntimeError> {
-        if !matches!(
+    pub(super) fn wrap(&self, manager: FactoryManager) -> FactoryManager {
+        if matches!(
             manager.integration_name(),
             GENERIC | DotpromptManager::INTEGRATION_NAME
         ) {
-            return Ok(());
+            return Arc::new(BlockingManager {
+                manager,
+                files: self.clone(),
+            });
         }
-        let eligible = if let Some(name) = id.filter(|_| manager.integration_name() != GENERIC) {
-            let permit = Arc::clone(&self.slots).acquire_owned().await?;
-            let prompt_id = name.to_owned();
-            let candidate = Arc::clone(manager);
-            self.tracker
-                .spawn_blocking(move || {
-                    let dynamic = Json::Object(JsonObject::new());
-                    let runs = candidate.should_run(Some(&prompt_id), None, &dynamic);
-                    drop(permit);
-                    runs.unwrap_or(false)
-                })
-                .await?
-        } else {
-            false
-        };
-        *manager = Arc::new(Checked {
-            manager: Arc::clone(manager),
-            files: self.clone(),
-            eligible,
-        });
-        Ok(())
+        manager
     }
 }
 
@@ -79,7 +53,7 @@ enum Mode {
     Async,
 }
 
-impl PromptManager<PromptFactoryError> for Checked {
+impl PromptManager<PromptFactoryError> for BlockingManager {
     fn integration_name(&self) -> &'static str {
         self.manager.integration_name()
     }
@@ -90,10 +64,7 @@ impl PromptManager<PromptFactoryError> for Checked {
         spec: Option<&PromptSpec>,
         dynamic: &StandardCallbackDynamicParams,
     ) -> Result<bool, PromptCheckError> {
-        if self.manager.integration_name() == GENERIC {
-            return self.manager.should_run(prompt_id, spec, dynamic);
-        }
-        Ok(self.eligible)
+        self.manager.should_run(prompt_id, spec, dynamic)
     }
 
     fn get_chat_completion_prompt<'call>(
@@ -114,7 +85,7 @@ impl PromptManager<PromptFactoryError> for Checked {
     }
 }
 
-impl Checked {
+impl BlockingManager {
     fn render<'call>(
         &'call self,
         input: ChatCompletionPromptRequest<'call>,
@@ -180,26 +151,23 @@ impl Checked {
 }
 
 // A model prefix can also select the directory manager without a configured callback.
-pub(super) struct CallFactory<'call> {
-    pub(super) factory: &'call PromptLoggerFactory,
-    pub(super) files: &'call Files,
+pub(super) struct CallFactory {
+    pub(super) factory: Arc<PromptLoggerFactory>,
+    pub(super) files: Files,
+    pub(super) configured: BTreeMap<String, Option<FactoryManager>>,
 }
 
-impl CompatibleLoggerFactory<PromptFactoryError> for CallFactory<'_> {
+impl CompatibleLoggerFactory<PromptFactoryError> for CallFactory {
     fn known_callbacks(&self) -> &[&'static str] {
         self.factory.known_callbacks()
     }
 
     fn init(&self, name: &str) -> Option<FactoryManager> {
-        let manager = self.factory.init(name)?;
-        if manager.integration_name() == DotpromptManager::INTEGRATION_NAME {
-            // Model-prefix selection proceeds directly to the hook, bypassing eligibility.
-            return Some(Arc::new(Checked {
-                manager,
-                files: self.files.clone(),
-                eligible: false,
-            }));
-        }
-        Some(manager)
+        // A failed configured arm may retry next call, never a second time for this prefix.
+        let manager = match self.configured.get(name) {
+            Some(known) => known.clone(),
+            None => self.factory.init(name),
+        }?;
+        Some(self.files.wrap(manager))
     }
 }

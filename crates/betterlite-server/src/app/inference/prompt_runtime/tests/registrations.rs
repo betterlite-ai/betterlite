@@ -39,7 +39,7 @@ async fn registered_objects_keep_their_place_and_detect_the_backend_id() {
     add_callback(&state, "anthropic_cache_control_hook");
     register(&state, &prompt).await;
     add_callback(&state, "dotprompt");
-    let managers = runtime.configured().await.unwrap();
+    let managers = runtime.configured().await.unwrap().managers;
     let explicit = runtime
         .managers
         .manager_for(&prompt, &registration(runtime, &prompt).await)
@@ -170,7 +170,7 @@ async fn a_recreated_row_drops_the_old_manager_but_keeps_its_snapshot() {
             .registrations
             .contains_key(&key)
     );
-    assert!(runtime.configured().await.unwrap().is_empty());
+    assert!(runtime.configured().await.unwrap().managers.is_empty());
     register(&state, &row).await;
     let replacement = runtime
         .managers
@@ -228,7 +228,7 @@ async fn callback_order_and_clients_come_from_one_registration_snapshot() {
         .unwrap();
     add_callback(&state, "anthropic_cache_control_hook");
     drop(writer);
-    let managers = pending.await.unwrap();
+    let managers = pending.await.unwrap().managers;
     let names: Vec<_> = managers
         .iter()
         .map(|manager| manager.integration_name())

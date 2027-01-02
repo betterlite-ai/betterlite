@@ -54,7 +54,7 @@ async fn startup_names_precede_inline_registrations() {
     )).unwrap();
     let state = with_config_prompts(&config, None).await;
     let runtime = PromptRuntime::for_server(&state);
-    assert_eq!(runtime.configured().await.unwrap().len(), 2);
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
     assert!(
         auto_detect(&state, "greeting")
             .await
@@ -154,7 +154,7 @@ async fn phase_callbacks_supply_one_directory_manager(#[case] callbacks: &str) {
     let state = started_state(&config).await;
     app::start(&state).await.unwrap();
     let runtime = PromptRuntime::for_server(&state);
-    assert_eq!(runtime.configured().await.unwrap().len(), 1);
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
     assert!(auto_detect(&state, "phase").await.contains("Phase Lin"));
     logging_wiring::Slot::wiring(&state)
         .unwrap()
@@ -192,13 +192,13 @@ async fn router_falls_back_to_generic_with_a_shared_backend_id() {
     let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"remote","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository","provider_specific_query_params":{{"team":"docs"}}}}}}"#)).unwrap();
     register(&state, &prompt).await;
     let runtime = PromptRuntime::for_server(&state);
-    let managers = runtime.configured().await.unwrap();
+    let managers = runtime.configured().await.unwrap().managers;
     assert_eq!(managers.len(), 2);
     assert_eq!(managers[0].integration_name(), "dotprompt");
     assert_eq!(managers[1].integration_name(), "generic_prompt");
     fetch_unrelated(&state, &listener).await;
     register(&state, &inline).await;
-    let replaced = runtime.configured().await.unwrap();
+    let replaced = runtime.configured().await.unwrap().managers;
     assert!(Arc::ptr_eq(&managers[1], &replaced[0]));
     let mut callbacks = RegistryPromptCallbacks {
         registry: Arc::clone(&state.shared.callbacks),
@@ -209,7 +209,7 @@ async fn router_falls_back_to_generic_with_a_shared_backend_id() {
         .write()
         .await
         .remove_prompt(&registry_key_for_prompt(&inline), &mut callbacks);
-    let remaining = runtime.configured().await.unwrap();
+    let remaining = runtime.configured().await.unwrap().managers;
     assert_eq!(remaining.len(), 1);
     assert!(Arc::ptr_eq(&managers[1], &remaining[0]));
 }
@@ -283,7 +283,7 @@ async fn duplicate_inline_callbacks_keep_the_first_registration() {
     );
     register(&state, &second).await;
     let runtime = PromptRuntime::for_server(&state);
-    assert_eq!(runtime.configured().await.unwrap().len(), 1);
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
     assert_eq!(auto_detect(&state, "only-second").await, "[]");
     let mut callbacks = RegistryPromptCallbacks {
         registry: Arc::clone(&state.shared.callbacks),
@@ -295,4 +295,44 @@ async fn duplicate_inline_callbacks_keep_the_first_registration() {
         .await
         .remove_prompt(&registry_key_for_prompt(&second), &mut callbacks);
     assert!(auto_detect(&state, "greeting").await.contains("Hello Lin"));
+}
+
+#[rstest]
+#[case::prefix_only(false)]
+#[case::also_in_callbacks(true)]
+#[tokio::test]
+async fn failed_prefix_is_initialized_once_per_dispatch(#[case] configured_name: bool) {
+    use super::add_callback;
+    use crate::health_readiness::tests::support::capture_logs;
+    use tracing::Level;
+    use tracing::instrument::WithSubscriber as _;
+    let state = configured(NO_PROMPTS);
+    if configured_name {
+        add_callback(&state, "gitlab");
+    }
+    register(&state, &spec("outer", "dotprompt", "Fallback", 1)).await;
+    let runtime = PromptRuntime::for_server(&state);
+    let mut log = logging_state();
+    let mut data: JsonMap = serde_json::from_str(r#"{"model":"gitlab/writer","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#).unwrap();
+    let (logs, guard) = capture_logs(Level::ERROR);
+    let request = runtime
+        .prepare_chat(&mut log, &mut data)
+        .with_current_subscriber();
+    drop(guard);
+    request.await.unwrap();
+    assert_eq!(
+        logs.contents()
+            .matches("Gitlab configuration not found")
+            .count(),
+        1
+    );
+    assert_eq!(
+        log.model_call_details["prompt_integration"],
+        Json::Text("dotprompt".to_owned())
+    );
+    assert!(
+        serde_json::to_string(&data["messages"])
+            .unwrap()
+            .contains("Fallback Lin")
+    );
 }

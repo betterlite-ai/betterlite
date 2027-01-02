@@ -51,7 +51,7 @@ pub enum PromptArm {
 
 impl PromptArm {
     // get_custom_loggers_for_type(CustomPromptManagement): Humanloop, Langfuse and the agent resolver are plain CustomLoggers
-    const fn custom_prompt_management(self) -> bool {
+    pub(crate) const fn custom_prompt_management(self) -> bool {
         match self {
             Self::Dotprompt | Self::Gitlab | Self::Bitbucket | Self::AnthropicCacheControlHook => {
                 true
