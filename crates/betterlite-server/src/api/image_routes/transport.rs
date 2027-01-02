@@ -98,21 +98,24 @@ impl Recorded {
         self.additional.extend(self.image.hidden.additional_headers);
         let mut hidden = ImageParams::new();
         let model = &deployment.litellm_model;
-        let supplied = self.additional.get(RESPONSE_COST_HEADER);
-        if model.starts_with("openrouter/") || operation == EDIT && model.starts_with("gemini/") {
-            let mut cost = supplied.cloned().and_then(reported_cost);
-            if cost.is_none()
-                && let Some(server) = provider.server.upgrade()
-            {
-                let params = self.image.optional_params;
-                let calculation = deployment_cost(&server, deployment, reply, call_type, params);
-                cost = Box::pin(calculation).await;
-            }
-            if let Some(amount) = cost {
-                hidden.insert("response_cost".to_owned(), amount);
-            }
-        } else if let Some(Json::Number(cost)) = supplied {
-            hidden.insert("response_cost".to_owned(), Json::Number(cost.clone()));
+        let use_pricing =
+            model.starts_with("openrouter/") || operation == EDIT && model.starts_with("gemini/");
+        let mut cost = self
+            .additional
+            .get(RESPONSE_COST_HEADER)
+            .filter(|value| use_pricing || matches!(value, Json::Number(_)))
+            .cloned()
+            .and_then(reported_cost);
+        if use_pricing
+            && cost.is_none()
+            && let Some(server) = provider.server.upgrade()
+        {
+            let params = self.image.optional_params;
+            let calculation = deployment_cost(&server, deployment, reply, call_type, params);
+            cost = Box::pin(calculation).await;
+        }
+        if let Some(amount) = cost {
+            hidden.insert("response_cost".to_owned(), amount);
         }
         if let Some(details) = self.image.hidden.response_cost_details {
             hidden.insert("response_cost_details".to_owned(), Json::Object(details));

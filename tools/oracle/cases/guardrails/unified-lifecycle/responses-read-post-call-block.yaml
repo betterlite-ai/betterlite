@@ -1,0 +1,53 @@
+name: unified-lifecycle-responses-read-post-call-block
+config: |
+  model_list:
+    - model_name: mock-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-mock
+  general_settings:
+    master_key: oracle-master
+  guardrails:
+    - guardrail_name: word-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: post_call
+        default_on: true
+        blocked_words:
+          - keyword: forbidden
+            action: BLOCK
+env: {}
+request:
+  method: GET
+  path: /v1/responses/resp_path
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-unified-responses-read-post-block
+  body:
+    model: mock-model
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_path
+      object: response
+      created_at: 1700000000
+      model: gpt-4o-mini
+      status: completed
+      output:
+        - type: message
+          id: msg_unified_read
+          status: completed
+          role: assistant
+          content:
+            - {type: output_text, text: Here is the forbidden word., annotations: []}
+      usage: {input_tokens: 4, output_tokens: 6, total_tokens: 10}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /error/message
+      why: LiteLLM puts the Python repr of the content filter's detail dict in the message, and docs/compatibility.md keeps repr text out of betterlite

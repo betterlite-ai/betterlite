@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_stream_primitives::decode::JsonShape as _;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -49,7 +50,8 @@ fn provider_failure(failure: SkillFailure) -> MessagesCallError {
 impl SkillDirect {
     fn arguments(&self, mut data: JsonMap) -> Result<(SkillArgs, Blobs), MessagesCallError> {
         let blobs = if let Some(JsonValue::String(key)) = data.remove(BLOBS_KEY) {
-            Blobs::clone(&self.uploads.skills.get(&key).map_err(generic_failure)?)
+            let held = self.uploads.skills.get(&key).map_err(generic_failure)?;
+            Blobs::clone(&held)
         } else {
             Blobs::new()
         };

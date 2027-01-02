@@ -6,6 +6,7 @@ use crate::api::image_routes::transport::{EditUsage, decode_generation_error};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageHeaders;
 use rstest::rstest;
+use secrecy::ExposeSecret;
 use serde_json::Number;
 use std::fs;
 use std::path::PathBuf;
@@ -76,7 +77,7 @@ fn edit_credentials_are_sensitive_before_the_transport_sees_them(
         extra_headers: Some(&headers),
         extra_body: None,
         timeout: None,
-        api_key: deployment.api_key.as_ref(),
+        api_key: deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
         api_base: Some(&deployment.api_base),
         custom_llm_provider: "openai",
         client: None,

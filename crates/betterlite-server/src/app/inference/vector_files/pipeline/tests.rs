@@ -13,7 +13,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::error::FixtureError;
@@ -37,7 +36,7 @@ use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_file_mutation_routes::routes as mutation_routes;
 use crate::api::vector_file_mutation_routes::state::VectorFileMutationRoutesState;
 use crate::api::vector_file_routes::processing::{
-    ProcessorSettings, VectorFileCall, VectorFileProcessing, VectorFileReply,
+    VectorFileCall, VectorFileProcessing, VectorFileReply,
 };
 use crate::api::vector_file_routes::routes as read_routes;
 use crate::api::vector_file_routes::state::VectorFileRoutesState;

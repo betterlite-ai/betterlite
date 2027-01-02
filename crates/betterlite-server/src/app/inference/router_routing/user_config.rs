@@ -175,6 +175,7 @@ impl UserConfigRouter {
             (Some(call_type), _) => RouterTarget::Table {
                 call_type,
                 call_types: Arc::clone(&calls.call_types),
+                caller: None,
             },
             (None, GENERATE) => RouterTarget::Generation(
                 Arc::clone(&calls.single),

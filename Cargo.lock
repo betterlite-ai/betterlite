@@ -2293,6 +2293,7 @@ dependencies = [
  "indexmap 2.14.2",
  "ipnet",
  "libc",
+ "opentelemetry",
  "opentelemetry-http",
  "percent-encoding",
  "rcgen",

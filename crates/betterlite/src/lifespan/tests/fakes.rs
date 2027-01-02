@@ -73,7 +73,6 @@ pub(super) enum StartupStep {
     PromptInjection,
     DefaultTeamBudgets,
     UiSettings,
-    BackgroundHealthChecks,
     AdaptiveRouterFlusher,
     RoiScheduledSync,
 }
@@ -489,14 +488,6 @@ impl StartupSteps for RecordingStartup {
             logged.await?;
             Ok(SettingsStore::from(Section::GeneralSettings))
         })
-    }
-
-    fn background_health_checks<'run>(
-        &'run self,
-        _database: Option<&'run DatabaseHandle>,
-        _config: &'run Config,
-    ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.log_step(StartupStep::BackgroundHealthChecks)
     }
 
     fn adaptive_router_flusher(&self) -> BoxFuture<'_, Result<(), StepError>> {

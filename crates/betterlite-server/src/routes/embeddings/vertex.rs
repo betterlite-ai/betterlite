@@ -175,8 +175,8 @@ pub(super) struct Settings {
     pub configured: Configured,
     pub mock: Option<MockResponse>,
     pub aws: bedrock_settings::Settings,
-    azure: azure_credentials::Settings,
-    base: Option<String>,
+    pub azure: azure_credentials::Settings,
+    pub base: Option<String>,
     pub defaults: EmbeddingDefaults,
     pub row: RowSource,
 }

@@ -157,8 +157,8 @@ impl GatewayContinuation {
             gateway: self,
             request: &kwargs,
         };
-        let provided = run_provider_hooks(&call, provider, &self.hooks.agentic, &followup).await;
-        let result = provided.map_err(|error| error.classify(call.model))?;
+        let hooked = run_provider_hooks(&call, provider, &self.hooks.agentic, &followup).await;
+        let result = hooked.map_err(|error| error.classify(call.model))?;
         self.main_loop(call, outcome, fake, result).await
     }
     async fn main_loop(

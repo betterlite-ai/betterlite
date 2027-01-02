@@ -1,28 +1,39 @@
 mod audio;
+mod image;
+pub(crate) mod logging;
 pub(crate) mod moderation;
+mod refusal;
 mod rerank;
+pub(crate) mod settlement;
 pub(crate) mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio_util::task::TaskTracker;
 
 use crate::app::inference::failure_logging::{HookStep, hook_step};
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::ProxyLogging;
 // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as headers_hook;
-use crate::proxy_logging::state::route_hooks::{pre_call_hook, update_request_status};
+use crate::proxy_logging::state::route_hooks::{
+    post_call_success_hook, pre_call_hook, update_request_status,
+};
 use crate::routes::chat::call_hooks::{header_texts, overlay};
 use crate::state::ServerState;
+
+const HIDDEN_PARAMS: &str = "_hidden_params";
+const ADDITIONAL_HEADERS: &str = "additional_headers";
 
 // the ProxyLogging steps a LiteLLM handler calls itself when it never runs base_process_llm_request
 pub(crate) struct HandlerHooks {
@@ -64,6 +75,34 @@ impl HandlerHooks {
         }));
     }
 
+    pub(crate) async fn post_success(
+        &self,
+        data: &mut JsonMap,
+        key: &UserAPIKeyAuth,
+        body: JsonValue,
+        hidden: &mut JsonMap,
+        logging: Option<&Mutex<LoggingState>>,
+    ) -> Result<JsonValue, ProxyHookError> {
+        let sent = with_hidden(body, hidden);
+        let before = metadata_snapshot(data);
+        let hooked = post_call_success_hook(&self.logging, data, key, sent).await;
+        if let Some(state) = logging {
+            write_back_edits(state, &before, data);
+        }
+        let mut answered = hooked?;
+        let kept = answered
+            .as_object_mut()
+            .and_then(|map| map.remove(HIDDEN_PARAMS));
+        // hidden_params.get("additional_headers", {}): hidden params without the key send no extra headers
+        if let Some(JsonValue::Object(mut returned)) = kept {
+            match returned.remove(ADDITIONAL_HEADERS) {
+                Some(headers) => drop(hidden.insert(ADDITIONAL_HEADERS.to_owned(), headers)),
+                None => drop(hidden.remove(ADDITIONAL_HEADERS)),
+            }
+        }
+        Ok(answered)
+    }
+
     // the hook reads dict(request.headers) and answers the headers the route lays over its own
     pub(crate) async fn response_headers(
         &self,
@@ -94,6 +133,14 @@ impl HandlerHooks {
         };
         let _replacement = Box::pin(hook_step(&self.logging, step, None)).await;
     }
+}
+
+// the typed response keeps _hidden_params for the hooks, and the client body never carries it
+pub(crate) fn with_hidden(mut body: JsonValue, hidden: &JsonMap) -> JsonValue {
+    if let JsonValue::Object(fields) = &mut body {
+        fields.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden.clone()));
+    }
+    body
 }
 
 // Limiter callbacks and built-in hooks encode ProxyRateLimitError as two kinds of proxy 429, even without headers.

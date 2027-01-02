@@ -6,6 +6,7 @@ use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::deadline::within_deadline;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
 use betterlite_server_base::management_guards::duration::validate_budget_duration;
@@ -20,7 +21,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::startup_checks::stores::deadline::{begin_write, within_deadline};
+use crate::startup_checks::stores::deadline::begin_write;
 
 const INSERT_BUDGET: &str = "INSERT INTO \"LiteLLM_BudgetTable\" \
     (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \

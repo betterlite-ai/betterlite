@@ -1,0 +1,55 @@
+# The Playground sends the selected model with stream true, and the second turn sends the first stream's interaction id as previous_interaction_id.
+name: ui-playground-interactions-two-turns
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gemini-group
+      model_info: {id: gemini-one}
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {ORACLE_CASE_GROUP: ui-playground-interactions-two-turns}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"event_type": "interaction.start", "interaction": {"id": "oracle-job", "status": "in_progress"}}'
+      - '{"event_type": "content.delta", "delta": {"type": "text", "text": "seven"}}'
+      - '{"event_type": "interaction.completed", "interaction": {"id": "oracle-job", "status": "completed"}}'
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"event_type": "interaction.start", "interaction": {"id": "oracle-job-two", "status": "in_progress"}}'
+      - '{"event_type": "content.delta", "delta": {"type": "text", "text": "seven"}}'
+      - '{"event_type": "interaction.completed", "interaction": {"id": "oracle-job-two", "status": "completed"}}'
+database:
+  seed:
+    users: [{user_id: playground-user}]
+    keys:
+      - {token: sk-playground, user_id: playground-user, role: proxy_admin}
+steps:
+  - request:
+      method: POST
+      path: /v1beta/interactions
+      headers: {authorization: Bearer sk-playground, content-type: application/json, x-litellm-call-id: oracle-call-turn-one}
+      body: {model: gemini-group, input: Name a prime., stream: true}
+    captures: [{name: first-id, source: {body: {pointer: /0/interaction/id}}}]
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-goog-api-key, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1beta/interactions
+      headers: {authorization: Bearer sk-playground, content-type: application/json, x-litellm-call-id: oracle-call-turn-two}
+      body: {model: gemini-group, input: And the next?, stream: true, previous_interaction_id: "{{capture:first-id:raw}}"}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-goog-api-key, content-type]
+      ignore: []
