@@ -26,7 +26,9 @@ fn auto_router_preview_boundaries() {
     let invalid = route_probe(mixed).unwrap_err();
     let first = invalid.source().unwrap().source().unwrap();
     assert!(first.is::<ConfigError>());
-    assert!(matches!(invalid, Error::Sections { related, .. } if related.iter().any(|cause| {
-        cause.source().unwrap().is::<serde_path_to_error::Error<serde_json::Error>>()
-    })));
+    assert!(
+        matches!(invalid, Error::Sections { related, .. } if related.iter().any(|cause| {
+            cause.source().unwrap().is::<serde_path_to_error::Error<serde_json::Error>>()
+        }))
+    );
 }

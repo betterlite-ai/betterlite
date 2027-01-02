@@ -124,7 +124,7 @@ fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
 fn failure(error: Error) -> Response {
     let problem = || Detail::Error(error.to_string());
     let (status, detail) = match error {
-        Error::Fields(issues) => return validation(issues),
+        Error::Fields(issues) | Error::Sections { issues, .. } => return validation(issues),
         Error::InvalidConfig
         | Error::Policy(_)
         | Error::Defaults(_)

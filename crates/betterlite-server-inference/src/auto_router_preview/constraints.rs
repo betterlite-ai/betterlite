@@ -1,6 +1,6 @@
 mod values;
 
-use super::{CONFIG_FIELD, Error, Json, JsonObject, ROUTER_KEYS};
+use super::{CONFIG_FIELD, Error, Json, JsonObject, ROUTER_KEYS, document::SectionError};
 use betterlite_config::loader::ConfigError;
 use betterlite_server_management::list_api::problem::LocPart;
 use serde_path_to_error::{Path, Segment};
@@ -257,16 +257,23 @@ pub(super) fn section(source: &ConfigError) -> Vec<LocPart> {
     loc
 }
 
-pub(super) fn finish(mut issues: Vec<Issue>) -> Result<(), Error> {
+pub(super) fn finish(mut issues: Vec<Issue>, failures: Vec<SectionError>) -> Result<(), Error> {
+    if issues.len() > 1 {
+        issues.retain(|(path, _)| path.len() > 1);
+        // Keep extra keys in input order after each model's declared fields.
+        issues.sort_by_cached_key(order);
+    }
+    let mut sources = failures.into_iter();
+    if let Some(first) = sources.next() {
+        return Err(Error::Sections {
+            issues,
+            source: Box::new(first),
+            related: sources.collect(),
+        });
+    }
     if issues.is_empty() {
         return Ok(());
     }
-    if issues.len() == 1 {
-        return Err(Error::Fields(issues));
-    }
-    issues.retain(|(path, _)| path.len() > 1);
-    // Stable ordering keeps extra keys in input order after each model's declared fields.
-    issues.sort_by_cached_key(order);
     Err(Error::Fields(issues))
 }
 

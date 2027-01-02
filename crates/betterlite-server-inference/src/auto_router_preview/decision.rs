@@ -1,4 +1,6 @@
-use super::{JsonObject, PreviewError, Request, constraints::Issue, transcode};
+use super::{
+    JsonObject, PreviewError, Request, constraints::Issue, document::SectionError, transcode,
+};
 use betterlite_auth::{
     central_auth_checks::error::CentralChecksError, resolved_key::auth::UserAPIKeyAuth,
 };
@@ -41,6 +43,13 @@ pub enum DecisionError {
     InvalidConfig,
     #[error("Invalid router fields")]
     Fields(Vec<Issue>),
+    #[error("Invalid router sections")]
+    Sections {
+        issues: Vec<Issue>,
+        #[source]
+        source: Box<SectionError>,
+        related: Vec<SectionError>,
+    },
     #[error("Invalid router configuration")]
     Projection(#[from] ResponseRewriteError),
     #[error("Invalid tier_model_configs")]
