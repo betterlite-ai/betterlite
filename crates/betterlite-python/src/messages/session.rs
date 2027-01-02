@@ -60,16 +60,20 @@ fn cache_settings(
     wire: Option<&PromptCaching>,
     environment: &BTreeMap<String, String>,
 ) -> Result<Settings, SessionError> {
-    match wire {
-        Some(caching) => Ok(Settings {
-            enabled: caching.enabled,
-            ttl: caching.ttl.as_deref().and_then(ttl_from_setting),
-        }),
+    wire.map_or_else(
         // Router sessions have no Python module settings, so they use the same defaults as the gateway.
-        None => Raw::default()
-            .convert(environment)
-            .map_err(SessionError::PromptCaching),
-    }
+        || {
+            Raw::default()
+                .convert(environment)
+                .map_err(SessionError::PromptCaching)
+        },
+        |caching| {
+            Ok(Settings {
+                enabled: caching.enabled,
+                ttl: caching.ttl.as_deref().and_then(ttl_from_setting),
+            })
+        },
+    )
 }
 
 impl MessagesCore {
