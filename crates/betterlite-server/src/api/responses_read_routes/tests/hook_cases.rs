@@ -58,7 +58,7 @@ use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::lift::NO_UPSTREAM_LLM_CALL_KEY;
-use crate::failure_hook::ports::{FailureLogging as _, RequestStatus};
+use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;

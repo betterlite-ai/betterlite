@@ -77,9 +77,10 @@ impl ClassifierRouter for SlotClassifierRouter {
         let handle = logging
             .start(&request)
             .map_err(|error| refused(ClassifierRouterError::Logging(error)))?;
-        let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let prepared = OwnRoute::Completion.prepare(&mut held, &request, started);
-        drop(held);
+        let prepared = {
+            let mut held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+            OwnRoute::Completion.prepare(&mut held, &request, started)
+        };
         prepared.map_err(|error| refused(ClassifierRouterError::Setup(error)))?;
         let answer = calls
             .completion

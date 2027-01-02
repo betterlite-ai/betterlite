@@ -130,6 +130,7 @@ impl PromptManager for ScriptedManager {
             }));
         let Some(hook) = self.hook.as_ref() else {
             return Err(PromptManagerError {
+                source: None,
                 message: String::from("the hook must not run"),
             });
         };
@@ -140,9 +141,11 @@ impl PromptManager for ScriptedManager {
                 optional_params: hook.optional_params.clone(),
             }),
             HookMode::Skip => Err(PromptManagerError {
+                source: None,
                 message: String::from("the hook must not run"),
             }),
             HookMode::Throw => Err(PromptManagerError {
+                source: None,
                 message: String::from("boom"),
             }),
         }
