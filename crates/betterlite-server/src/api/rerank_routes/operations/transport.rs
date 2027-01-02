@@ -158,10 +158,13 @@ fn http_call<'call>(
     }
 }
 
-fn http_failure<Failure: Error + Send + Sync + 'static>(
+fn http_failure<Failure>(
     request: &SendRequest<'_>,
     error: &RerankHttpError<Failure>,
-) -> Box<RawException> {
+) -> Box<RawException>
+where
+    Failure: Error + Send + Sync + 'static,
+{
     let (model, provider) = (request.model, request.provider);
     let failure = match error {
         RerankHttpError::Provider(raised) => provider_failure(

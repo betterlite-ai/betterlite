@@ -63,11 +63,14 @@ where
     }
 }
 
-async fn found_on<Context: AudioContext>(
+async fn found_on<Context>(
     attempt: &mut CacheAttempt,
     provider: &ProviderCall<'_, Context>,
     server: Option<&ServerState>,
-) -> Found {
+) -> Found
+where
+    Context: AudioContext,
+{
     let blanked = server.map(|live| lend(&live.executor.redactor, provider.logging));
     let held = blanked
         .transpose()
