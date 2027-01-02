@@ -5,6 +5,7 @@ pub mod error;
 pub(crate) mod feedback;
 mod messages;
 pub(super) mod resources;
+
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -61,7 +62,7 @@ pub struct ServerHook<'call> {
 
 struct Attempt<'call> {
     service: &'call ServerHook<'call>,
-    live: &'call LiveStrategies,
+    live: &'call Arc<LiveStrategies>,
     preview: Option<&'call Preview>,
     snapshot: Snapshot<RouterRouteEmbedder>,
     privacy: PrivacyContext,
@@ -78,12 +79,9 @@ fn session_bindings(live: &LiveStrategies) -> Result<Bindings<'_>, ErrorClass> {
 }
 
 impl ServerHook<'_> {
-    fn attempt<'call>(
-        &'call self,
-        live: &'call LiveStrategies,
-        random: &'call mut (dyn Rng + Send),
-    ) -> Attempt<'call> {
+    fn attempt<'call>(&'call self, random: &'call mut (dyn Rng + Send)) -> Option<Attempt<'call>> {
         let shared = &self.state.shared;
+        let live = shared.strategies.get()?;
         let sections = &self.state.config.sections;
         let snapshot = Snapshot {
             strategies: live.registration.published.load_full(),
@@ -96,7 +94,7 @@ impl ServerHook<'_> {
             &sections.logging_privacy.turn_off_message_logging,
             |value| parse_turn_off_message_logging(value, &shared.environment),
         );
-        Attempt {
+        Some(Attempt {
             service: self,
             preview: None,
             random: Mutex::new(Some(random)),
@@ -105,7 +103,7 @@ impl ServerHook<'_> {
             privacy: PrivacyContext {
                 message_logging_disabled: disabled,
             },
-        }
+        })
     }
 
     pub async fn hook(
@@ -114,13 +112,10 @@ impl ServerHook<'_> {
         arm: Option<&dyn CompactionArm>,
         random: &mut (dyn Rng + Send),
     ) -> Result<Option<PreRoutingResponse>, HookError> {
-        let shared = &self.state.shared;
-        let live = shared
-            .strategies
-            .get()
+        let attempt = self
+            .attempt(random)
             .ok_or_else(|| internal("strategy registration missing"))?;
-        let bindings = session_bindings(live)?;
-        let attempt = self.attempt(live, random);
+        let bindings = session_bindings(attempt.live)?;
         PreRouting {
             snapshot: &attempt.snapshot,
             bindings: &bindings,

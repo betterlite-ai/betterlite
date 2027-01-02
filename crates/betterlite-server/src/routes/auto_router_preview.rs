@@ -13,7 +13,7 @@ use axum::{
     Json, Router,
     body::to_bytes,
     extract::{Extension, Request, State},
-    http::{StatusCode, request::Parts},
+    http::StatusCode,
     response::{IntoResponse as _, Response},
     routing::post,
 };
@@ -23,22 +23,17 @@ use betterlite_auth::{
 };
 use betterlite_error::envelope::DetailBody;
 use betterlite_router::compaction_history::contracts::Surface;
+use betterlite_server_base::json_body::BodyError;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use betterlite_server_inference::auto_router_preview::constraints::{Issue, Kind};
 use betterlite_server_inference::{
-    auto_router_preview::{
-        Request as Preview,
-        decision::{self, DecisionError as Error},
-    },
+    auto_router_preview::decision::{self, DecisionError as Error},
     router_preview_validation::{MAX_BYTES, authorize, error::PreviewError},
 };
-use betterlite_server_management::list_api::problem::LocPart as Part;
 use betterlite_server_management::member_router_writes::body::CONFIG_FIELD;
 use betterlite_server_management::model_listing::ModelListingError;
 use betterlite_server_management::model_management::error::DependencyError;
 use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
 use betterlite_server_management::model_write_fields::teams::{TeamRows, WriterTeamRows};
-use betterlite_server_spend::cost_settings_routes::decode::{LocPart, ValidationIssue};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -71,7 +66,11 @@ async fn run(
     http: Request,
     builds: Arc<Semaphore>,
 ) -> Result<decision::Response, Error> {
-    let (parts, mut request) = read_request(http).await?;
+    let (parts, body) = http.into_parts();
+    let bytes = to_bytes(body, MAX_BYTES)
+        .await
+        .map_err(|_| PreviewError::TooLarge)?;
+    let mut request = route_probe(&bytes)?;
     let caller = TeamCaller::try_from(key).map_err(|_source| PreviewError::NoAccess)?;
     let teams = shared_stores(&state.shared).map(|stores| WriterTeamRows { stores });
     let rows = teams.as_ref().map(|source| -> &dyn TeamRows { source });
@@ -106,14 +105,6 @@ async fn run(
     })
 }
 
-async fn read_request(http: Request) -> Result<(Parts, Preview), Error> {
-    let (parts, body) = http.into_parts();
-    let bytes = to_bytes(body, MAX_BYTES)
-        .await
-        .map_err(|_| PreviewError::TooLarge)?;
-    Ok((parts, route_probe(&bytes)?))
-}
-
 fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
     let seconds = state.config.sections.routing_timeouts.global.seconds;
     let start = Instant::now();
@@ -124,17 +115,21 @@ fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
 fn failure(error: Error) -> Response {
     let problem = || Detail::Error(error.to_string());
     let (status, detail) = match error {
-        Error::Fields(issues) | Error::Sections { issues, .. } => return validation(issues),
+        Error::Fields(detail) | Error::Sections { issues: detail, .. } => {
+            let body = Json(DetailBody { detail });
+            return (StatusCode::UNPROCESSABLE_ENTITY, body).into_response();
+        }
         Error::InvalidConfig
         | Error::Policy(_)
         | Error::Defaults(_)
         | Error::Projection(_)
         | Error::Tier(_) => {
-            let mut path = vec![Part::Field(CONFIG_FIELD.to_owned())];
+            let mut path = vec!["body", CONFIG_FIELD];
             if matches!(error, Error::Tier(_)) {
-                path.push(Part::Field("tier_model_configs".to_owned()));
+                path.push("tier_model_configs");
             }
-            return validation(vec![(path, Kind::Value)]);
+            return BodyError::value_error(&path, "Invalid classifier settings".to_owned())
+                .into_response();
         }
         Error::Invalid(PreviewError::Body(issue)) => return issue.typed(&[]).into_response(),
         Error::Invalid(source) => return reject(source.rejection()),
@@ -178,20 +173,4 @@ fn listing_error(source: DependencyError) -> Response {
     let detail = Detail::Error(message);
     let status = error.status();
     reject(Rejection { status, detail })
-}
-
-fn validation(fields: Vec<Issue>) -> Response {
-    let detail: Vec<_> = fields.into_iter().map(issue).collect();
-    let body = Json(DetailBody { detail });
-    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
-}
-
-fn issue((path, reason): Issue) -> ValidationIssue {
-    let mut loc = vec![LocPart::Field("body".to_owned())];
-    loc.extend(path.into_iter().map(|part| match part {
-        Part::Field(field) => LocPart::Field(field),
-        Part::Index(index) => LocPart::Index(index),
-    }));
-    let (kind, msg) = reason.description();
-    ValidationIssue { kind, loc, msg }
 }

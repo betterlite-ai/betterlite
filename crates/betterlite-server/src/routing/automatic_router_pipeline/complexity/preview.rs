@@ -17,15 +17,15 @@ use betterlite_router::{
         Ports, StrategyRegistration,
         complexity::gateway::TypesafeSecrets,
         declarations::{Declarations, Marker, declarations},
-        error::RegistrationError,
+        error::RegistrationError::Gateway,
         registry::Registries,
     },
     tier_definitions::checks::ClassifierKind,
 };
+use betterlite_server_inference::auto_router_preview::constraints::LocPart;
 use betterlite_server_inference::auto_router_preview::{
     Request, constraints::Kind, decision::DecisionError as Error,
 };
-use betterlite_server_management::list_api::problem::LocPart;
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, object, text};
 use rand::{make_rng, rngs::StdRng};
 use std::collections::BTreeMap;
@@ -84,26 +84,18 @@ pub(crate) fn declared(
     settings.classification_prompt = prompt;
     settings.classification_examples = examples;
     if let Some(llm) = &settings.classifier.classifier_llm_config {
-        settings.classifier_vision = supports_vision(live, catalog, &llm.model)?;
+        let state = live.state.upgrade().ok_or(Error::Missing)?;
+        let costs = state.shared.model_cost.load();
+        let vision = CatalogVision {
+            catalog: &costs.catalog,
+        };
+        settings.classifier_vision = model_declares_vision_support(&vision, catalog, &llm.model);
     }
     if settings.adaptive.adaptive {
         let current = catalog_config(&catalog.models).map_err(construction)?;
         result.facts = declarations(&current).map_err(Box::new)?.facts;
     }
     Ok(result)
-}
-
-fn supports_vision(
-    live: &LiveStrategies,
-    catalog: &DeploymentCatalog,
-    model: &str,
-) -> Result<bool, Error> {
-    let state = live.state.upgrade().ok_or(Error::Missing)?;
-    let costs = state.shared.model_cost.load();
-    let vision = CatalogVision {
-        catalog: &costs.catalog,
-    };
-    Ok(model_declares_vision_support(&vision, catalog, model))
 }
 
 fn isolated(
@@ -140,35 +132,33 @@ async fn typesafe(hook: &ServerHook<'_>, request: &Request) -> Result<TypesafeSe
     };
     // A saved preview has already replaced the inline configuration from the catalog.
     if config.api_base.is_some() && request.saved_model_id.is_none() {
-        let path = [CONFIG_FIELD, "jev_classifier_config", "api_base"]
+        let path = ["body", CONFIG_FIELD, "jev_classifier_config", "api_base"]
             .map(|field| LocPart::Field(field.to_owned()));
-        return Err(Error::Fields(vec![(Vec::from(path), Kind::Value)]));
+        return Err(Error::Fields(vec![Kind::Value.at(Vec::from(path))]));
     }
     if config.deployment_name.is_some() || config.api_base.is_some() {
         return Ok(TypesafeSecrets::default());
     }
     let store = &hook.state.shared.live_secrets;
+    let kind = ClassifierKind::Jev;
     secret_reader::snapshot(store, config.api_key.is_none(), hook.deadline)
         .await
-        .map_err(|source| {
-            Box::new(RegistrationError::Gateway {
-                kind: ClassifierKind::Jev,
-                source,
-            })
-        })
-        .map_err(Error::Configuration)
+        .map_err(|source| Error::Configuration(Box::new(Gateway { kind, source })))
 }
 
-async fn build(
+pub(crate) async fn preview(
     hook: &ServerHook<'_>,
     request: &Request,
+    mut kwargs: JsonMap,
     builds: Arc<Semaphore>,
-    live: &Arc<LiveStrategies>,
-    catalog: Arc<DeploymentCatalog>,
-) -> Result<(Snapshot, DeploymentSpec), Error> {
+) -> Result<Option<PreRoutingResponse>, Error> {
+    let mut random = make_rng::<StdRng>();
+    let mut attempt = hook.attempt(&mut random).ok_or(Error::Missing)?;
+    attempt.preview = Some(request);
+    let catalog = Arc::clone(&attempt.snapshot.catalog);
     let permit = builds.acquire_owned().await.map_err(|_| Error::Missing)?;
     let secrets = typesafe(hook, request).await?;
-    let owner = Arc::clone(live);
+    let owner = Arc::clone(attempt.live);
     let marker = DeploymentSpec {
         model_name: request.router_name.clone(),
         litellm_params: request.parameters(),
@@ -181,22 +171,7 @@ async fn build(
         let _permit = permit;
         isolated(&catalog, &owner, marker, fallback, secrets)
     });
-    worker.await?
-}
-
-pub(crate) async fn preview(
-    hook: &ServerHook<'_>,
-    request: &Request,
-    mut kwargs: JsonMap,
-    builds: Arc<Semaphore>,
-) -> Result<Option<PreRoutingResponse>, Error> {
-    let shared = &hook.state.shared;
-    let live = shared.strategies.get().ok_or(Error::Missing)?;
-    let mut random = make_rng::<StdRng>();
-    let mut attempt = hook.attempt(live, &mut random);
-    attempt.preview = Some(request);
-    let catalog = Arc::clone(&attempt.snapshot.catalog);
-    let (strategies, row) = build(hook, request, builds, live, catalog).await?;
+    let (strategies, row) = worker.await??;
     attempt.snapshot.strategies = strategies;
     let entries = &attempt.snapshot.strategies.complexity.entries;
     let rows = entries.get(&request.router_name).ok_or(Error::NoDecision)?;

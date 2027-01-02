@@ -6,16 +6,16 @@ use self::schema::{Model, Rule};
 use super::{CONFIG_FIELD, Error, Json, JsonObject, PreviewError, document::SectionError};
 use crate::router_preview_validation::MAX_BYTES;
 use betterlite_core::api::response_synthetic_events::chunks::payload_bytes;
-use betterlite_server_management::list_api::problem::LocPart;
+use serde::Serialize;
 
 macro_rules! reasons {
-    ($($kind:ident => $description:expr),+ $(,)?) => {
+    ($($kind:ident => ($wire:literal, $message:literal)),+ $(,)?) => {
         #[derive(Debug, Copy, Clone, PartialEq, Eq)]
         pub enum Kind { $($kind),+ }
         impl Kind {
             #[must_use]
-            pub const fn description(self) -> (&'static str, &'static str) {
-                match self { $(Self::$kind => $description),+ }
+            pub const fn at<Path>(self, loc: Path) -> Issue<Path> {
+                match self { $(Self::$kind => Issue { kind: $wire, loc, msg: $message }),+ }
             }
         }
     };
@@ -50,33 +50,26 @@ reasons! {
     Name => ("string_pattern_mismatch", "Invalid dimension name"),
 }
 
-pub type Issue = (Vec<LocPart>, Kind);
-
-#[derive(Clone, Copy)]
-struct Totals {
-    count: usize,
-    bytes: usize,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum LocPart {
+    Field(String),
+    Index(usize),
 }
 
-fn issue_bytes(path: &[LocPart], reason: Kind) -> usize {
-    let (kind, msg) = reason.description();
-    let base = r#"{"type":,"loc":["body"],"msg":}"#
-        .len()
-        .saturating_add(payload_bytes(&kind))
-        .saturating_add(payload_bytes(&msg));
-    path.iter().fold(base, |size, part| {
-        let bytes = match part {
-            LocPart::Field(name) => payload_bytes(name),
-            LocPart::Index(index) => payload_bytes(index),
-        };
-        size.saturating_add(1).saturating_add(bytes)
-    })
+#[derive(Debug, Serialize)]
+pub struct Issue<Path = Vec<LocPart>> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    pub loc: Path,
+    msg: &'static str,
 }
 
 struct Collector {
     path: Vec<LocPart>,
     issues: Vec<Issue>,
-    totals: Totals,
+    count: usize,
+    bytes: usize,
 }
 
 impl Collector {
@@ -85,24 +78,16 @@ impl Collector {
             return;
         };
         // Keep counting invalid elements even if a later length error may replace them all.
-        self.totals.count = self.totals.count.saturating_add(1);
-        if self.totals.bytes > MAX_BYTES {
+        self.count = self.count.saturating_add(1);
+        if self.bytes > MAX_BYTES {
             return;
         }
+        let size = payload_bytes(&reason.at(&self.path));
         let separator = usize::from(!self.issues.is_empty());
-        self.totals.bytes = self
-            .totals
-            .bytes
-            .saturating_add(separator)
-            .saturating_add(issue_bytes(&self.path, reason));
-        if self.totals.bytes <= MAX_BYTES {
-            self.issues.push((self.path.clone(), reason));
+        self.bytes = self.bytes.saturating_add(size).saturating_add(separator);
+        if self.bytes <= MAX_BYTES {
+            self.issues.push(reason.at(self.path.clone()));
         }
-    }
-
-    fn restore(&mut self, start: Totals) {
-        self.issues.truncate(start.count);
-        self.totals = start;
     }
 
     fn field(&mut self, name: &str, kind: Kind) {
@@ -116,7 +101,7 @@ impl Collector {
             self.record(Some(Kind::Model));
             return;
         };
-        let start = self.totals.count;
+        let start = self.count;
         for &(key, rule) in model.fields() {
             let input = row.get(key);
             if input.is_none() && !matches!(rule, Rule::Required(_)) {
@@ -141,7 +126,7 @@ impl Collector {
             }
         }
         // A failed sibling cannot suppress this model's after-validator.
-        if start == self.totals.count && values::invalid(model, row) {
+        if start == self.count && values::invalid(model, row) {
             self.record(Some(Kind::Value));
         }
     }
@@ -176,11 +161,11 @@ impl Collector {
     }
 
     fn union(&mut self, value: &Json, model: Model, branch: &str, alternative: &str) {
-        let start = self.totals.count;
+        let start = self.count;
         self.path.push(LocPart::Field(branch.to_owned()));
         self.model(model, value);
         let _branch = self.path.pop();
-        if self.totals.count != start {
+        if self.count != start {
             self.field(alternative, Kind::Literal);
         }
     }
@@ -188,20 +173,18 @@ impl Collector {
 
 pub(super) fn finish(config: &Json, failures: Vec<SectionError>) -> Result<(), Error> {
     let mut collector = Collector {
-        path: vec![LocPart::Field(CONFIG_FIELD.to_owned())],
+        path: Vec::from(["body", CONFIG_FIELD].map(|key| LocPart::Field(key.to_owned()))),
         issues: Vec::new(),
-        totals: Totals {
-            count: 0,
-            bytes: r#"{"detail":[]}"#.len(),
-        },
+        count: 0,
+        bytes: r#"{"detail":[]}"#.len(),
     };
     if let Json::Object(row) = config {
         collections::tiers(&mut collector, row);
     }
-    if collector.totals.count == 0 {
+    if collector.count == 0 {
         collector.model(Model::Router, config);
     }
-    if collector.totals.bytes > MAX_BYTES {
+    if collector.bytes > MAX_BYTES {
         return Err(Error::Invalid(PreviewError::TooLarge));
     }
     let mut sources = failures.into_iter();

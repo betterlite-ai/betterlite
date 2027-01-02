@@ -3,6 +3,7 @@ pub mod decision;
 pub mod document;
 pub mod saved;
 
+use self::constraints::LocPart;
 use self::{constraints::Kind, decision::DecisionError as Error};
 use crate::router_preview_validation::{self, error::PreviewError};
 use betterlite_config::sections::{
@@ -15,7 +16,6 @@ use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_router::complexity_config::keys::COMPLEXITY_ROUTER_CONFIG_KEYS as ROUTER_KEYS;
 use betterlite_router::tier_definitions::{checks::TierChecks, model::TierSet};
 use betterlite_server_base::json_body::BodyError;
-use betterlite_server_management::list_api::problem::LocPart;
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, text};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -99,8 +99,8 @@ fn project(rows: &mut [JsonObject]) -> Result<(), BodyError> {
 pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
     let mut request: Request = router_preview_validation::parse(bytes)?;
     if request.saved_model_id.as_deref() == Some("") {
-        let id = vec![LocPart::Field("saved_model_id".to_owned())];
-        return Err(Error::Fields(vec![(id, Kind::Short)]));
+        let id = ["body", "saved_model_id"].map(|key| LocPart::Field(key.to_owned()));
+        return Err(Error::Fields(vec![Kind::Short.at(Vec::from(id))]));
     }
     let blank = request.prompt.as_deref().map(str::trim) == Some("");
     let empty = request.messages.as_ref().is_some_and(Vec::is_empty);

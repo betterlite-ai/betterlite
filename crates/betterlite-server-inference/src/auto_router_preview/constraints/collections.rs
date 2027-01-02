@@ -18,10 +18,10 @@ pub(super) fn sequence(
             Kind::Tuple
         });
     };
-    let before = collector.totals;
+    let before = (collector.count, collector.bytes);
     let mut valid = 0_usize;
     for (index, item) in items.iter().enumerate() {
-        let start = collector.totals.count;
+        let start = collector.count;
         collector.path.push(LocPart::Index(index));
         if let Rule::Rows(nested) = rule {
             collector.model(nested, item);
@@ -34,11 +34,12 @@ pub(super) fn sequence(
             collector.record(issue);
         }
         let _index = collector.path.pop();
-        valid = valid.saturating_add(usize::from(start == collector.totals.count));
+        valid = valid.saturating_add(usize::from(start == collector.count));
         if (matches!(rule, Rule::Rows(Model::Dimension)) && valid > MAX_CUSTOM_DIMENSIONS)
             || (matches!(rule, Rule::Matchers) && valid > 32)
         {
-            collector.restore(before);
+            (collector.count, collector.bytes) = before;
+            collector.issues.truncate(collector.count);
             return Some(Kind::Excess);
         }
     }
@@ -99,7 +100,7 @@ pub(super) fn tiers(collector: &mut Collector, row: &JsonObject) {
                 continue;
             }
             collector.model(Model::Entry, entry);
-            if collector.totals.count != 0 {
+            if collector.count != 0 {
                 return;
             }
             if let Some(name) = object(Some(entry)).and_then(|item| text(item.get("model_name"))) {
