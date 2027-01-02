@@ -22,6 +22,9 @@ AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
 AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
 
 
+PROXY_ERROR: type[ProxyException] = ProxyException
+
+
 class App(FastAPI):
     dependency_overrides: dict[AuthCheck, AuthAnswer]
 
@@ -33,7 +36,7 @@ class App(FastAPI):
         }
         self.include_router(organization_endpoints.router)
         self.add_exception_handler(
-            ProxyException,
+            PROXY_ERROR,
             cast(ExceptionHandler, proxy_server.openai_exception_handler),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1892-L1919
         )
 
@@ -42,7 +45,7 @@ class App(FastAPI):
 
 
 def cache_user(input_value: Input, caller_id: str) -> LiteLLM_UserTable:
-    rows = [MembershipSeed.model_validate(dict(row)) for row in input_value["seed"]["memberships"]]
+    rows = [MembershipSeed.model_validate(row) for row in input_value["seed"]["memberships"]]
     memberships = [
         LiteLLM_OrganizationMembershipTable(
             user_id=row.user_id,
@@ -79,21 +82,19 @@ def state_of(database: FakePrisma | None) -> JsonValue | None:
     if database is None:
         return None
     db: FakeDb = database.db
-    return JSON.validate_python(
-        {
-            "users": [
-                JSON.validate_json(user.model_dump_json()) for user in db.litellm_usertable.users
-            ],
-            "memberships": [
-                JSON.validate_json(row.model_dump_json())
-                for row in db.litellm_organizationmembership.rows
-            ],
-            "budgets": [
-                JSON.validate_json(budget.model_dump_json())
-                for budget in db.litellm_budgettable.budgets
-            ],
-        }
-    )
+    return {
+        "users": [
+            JSON.validate_json(user.model_dump_json()) for user in db.litellm_usertable.users
+        ],
+        "memberships": [
+            JSON.validate_json(row.model_dump_json())
+            for row in db.litellm_organizationmembership.rows
+        ],
+        "budgets": [
+            JSON.validate_json(budget.model_dump_json())
+            for budget in db.litellm_budgettable.budgets
+        ],
+    }
 
 
 async def answer_for(input_value: Input) -> JsonValue:

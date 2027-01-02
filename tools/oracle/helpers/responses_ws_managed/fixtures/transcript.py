@@ -48,29 +48,7 @@ def run(arguments: Arguments) -> dict[str, JsonValue]:
         if run_input["deadline_millis"] <= 0:
             raise ValueError("managed transcript deadline expired")
         answer = TypeAdapter(Observation).validate_python(managed_run(run_input))
-        previous: str | None = None
-        for index, value in enumerate(answer["frames"]):
-            wire_value = value
-            if session["normalize_warmup"]:
-                warmup = Warmup.model_validate(value)
-                identifier = warmup.response.id
-                if re.fullmatch(r"resp_warmup_[0-9a-f]{32}", identifier) is None:
-                    raise ValueError("invalid generated warmup id")
-                if index % 2 == 1 and identifier != previous:
-                    raise ValueError("warmup acknowledgements changed id")
-                previous = identifier
-                warmup.response.id = "resp_warmup_0123456789abcdef0123456789abcdef"
-                warmup.response.created_at = 0
-                wire_value = TypeAdapter(JsonValue).validate_json(warmup.model_dump_json())
-            frames.append(
-                {
-                    "direction": "provider_to_client",
-                    "action": "expect",
-                    "text": json.dumps(
-                        wire_value, separators=(",", ":"), sort_keys=True, ensure_ascii=False
-                    ),
-                }
-            )
+        frames.extend(session_frames(session, answer))
         sessions.append(
             {
                 "provider_calls": answer["provider_calls"],
@@ -87,3 +65,31 @@ def run(arguments: Arguments) -> dict[str, JsonValue]:
         "close": None,
         "managed": sessions,
     }
+
+
+def session_frames(session: Input, answer: Observation) -> list[JsonValue]:
+    frames: list[JsonValue] = []
+    previous: str | None = None
+    for index, value in enumerate(answer["frames"]):
+        wire_value = value
+        if session["normalize_warmup"]:
+            warmup = Warmup.model_validate(value)
+            identifier = warmup.response.id
+            if re.fullmatch(r"resp_warmup_[0-9a-f]{32}", identifier) is None:
+                raise ValueError("invalid generated warmup id")
+            if index % 2 == 1 and identifier != previous:
+                raise ValueError("warmup acknowledgements changed id")
+            previous = identifier
+            warmup.response.id = "resp_warmup_0123456789abcdef0123456789abcdef"
+            warmup.response.created_at = 0
+            wire_value = TypeAdapter(JsonValue).validate_json(warmup.model_dump_json())
+        frames.append(
+            {
+                "direction": "provider_to_client",
+                "action": "expect",
+                "text": json.dumps(
+                    wire_value, separators=(",", ":"), sort_keys=True, ensure_ascii=False
+                ),
+            }
+        )
+    return frames

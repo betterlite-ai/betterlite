@@ -62,7 +62,6 @@ repos:
         entry: ast-grep scan --off=unused-suppression
         language: system
         types: [python]
-        exclude: ^tools/oracle/helpers/.*/fixtures/
       - id: typos
         name: typos
         # typos keeps about 0.5 MB per path argument until it exits, so a whole-repo run goes in batches
@@ -117,13 +116,11 @@ repos:
         entry: bash .development/hooks/python.sh rules
         language: system
         types: [python]
-        exclude: ^tools/oracle/helpers/.*/fixtures/
       - id: mypy
         name: mypy strict
         entry: bash .development/hooks/python.sh mypy
         language: system
         types: [python]
-        exclude: ^tools/oracle/helpers/.*/fixtures/
         require_serial: true
       - id: python-similarity
         name: no near copies among the Python files off the legacy list

@@ -7,6 +7,7 @@ files:
   - tools/oracle/helpers/*.py
 ignores:
   - tools/oracle/helpers/dispatch.py
+  - tools/oracle/helpers/*/fixtures/**
 rule:
   kind: module
   not:

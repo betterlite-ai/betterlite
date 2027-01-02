@@ -5,6 +5,7 @@ from typing import Self
 from litellm.proxy._types import Member
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue
+from typing_extensions import override
 
 from .state import State
 from .tables import Memberships, TeamRow, Teams, UserRepo
@@ -16,7 +17,8 @@ class Database(PrismaClient):
         self.litellm_teamtable = Teams(state)
         self.litellm_teammembership = Memberships(state)
 
-    def tx(self, *, timeout: timedelta | None = None) -> Self:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4584
+    @override
+    def tx(self, *, timeout: timedelta | None = None) -> Self:  # pyright: ignore[reportIncompatibleMethodOverride]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4584
         del timeout
         return self
 

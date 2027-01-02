@@ -1,13 +1,9 @@
-from __future__ import annotations
-
 import os
 from contextlib import ExitStack
 from types import TracebackType
 from typing import Self
 
-import litellm
 from fastapi.testclient import TestClient
-from litellm.secret_managers import cyberark_secret_manager as cyberark
 from pydantic import JsonValue
 
 from .proxy import (
@@ -32,7 +28,7 @@ from .records import (
     Response,
     Step,
 )
-from .transport import HashicorpVaultClient, Transport
+from .transport import Transport
 
 
 class World:
@@ -57,11 +53,7 @@ class World:
         self.table = Table(seed_row(self.input.get("stored")))
         database = self.input.get("database")
         PROXY.prisma_client = None if database is False else FakePrisma(self.table)
-        manager = self.input.get("manager")
-        if manager == "cyberark":
-            cyberark.CyberArkSecretManager()
-        elif manager == "hashicorp_vault":
-            litellm.secret_manager_client = HashicorpVaultClient()
+        PROXY.proxy_config.initialize_secret_manager(self.input.get("manager"))
         self.client = TestClient(App(self.caller), raise_server_exceptions=False)
         return self
 
@@ -95,13 +87,10 @@ class World:
     def finish(self, responses: list[Response]) -> Answer:
         return Answer(
             responses=responses,
-            environment=self.environment(),
+            environment={field: os.environ.get(env_var) for field, env_var in FIELDS},
             stored=self.stored(),
             upstream=self.transport.requests,
         )
-
-    def environment(self) -> dict[str, str | None]:
-        return {field: os.environ.get(env_var) for field, env_var in FIELDS}
 
     def stored(self) -> JsonObject | None:
         row = self.table.row

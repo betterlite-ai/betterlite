@@ -142,7 +142,8 @@ class ProxyConfig:
         for key, value in environment_variables.items():
             match value:
                 case str() as text:
-                    encrypted[key] = encrypt_value_helper(value=text)
+                    ciphertext: str = encrypt_value_helper(value=text)
+                    encrypted[key] = ciphertext
                 case (None | bool() | int() | float() | list() | dict()) as kept:
                     encrypted[key] = kept
         return encrypted
@@ -160,8 +161,7 @@ class ProxyConfig:
         return decrypted
 
 
-async def create_config_audit_log(**options: JsonValue) -> None:
-    del options
+async def create_config_audit_log(**_options: JsonValue) -> None: ...
 
 
 # the proxy module both endpoints read their database, flags and helpers from
@@ -229,8 +229,9 @@ async def unhandled(request: Request, exc: Exception) -> JSONResponse:
             "param": unavailable.param,
             "code": unavailable.code,
         }
-        return JSONResponse(status_code=int(unavailable.code), content={"error": error_fields})
-    return JSONResponse(
-        status_code=500,
-        content={"error": {"message": "Internal server error", "type": "internal_server_error"}},
-    )
+        status = int(unavailable.code)
+    else:
+        status = 500
+        error_fields = {"message": "Internal server error", "type": "internal_server_error"}
+    content = {"error": error_fields}
+    return JSONResponse(status_code=status, content=content)

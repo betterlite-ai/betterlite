@@ -1,8 +1,8 @@
 import asyncio
 from logging import WARNING, Handler, Logger, LogRecord, getLogger
-from typing import Final, Literal, NotRequired, TypeAlias, TypedDict
+from typing import Final, Literal, NotRequired, Protocol, TypeAlias, TypedDict, Unpack, cast
 
-from litellm.proxy._types import LiteLLM_JWTAuth, LiteLLM_UserTable, ProxyException
+from litellm.proxy._types import LiteLLM_JWTAuth, LiteLLM_UserTable, ProxyException, UserAPIKeyAuth
 from litellm.proxy.auth import handle_jwt
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler, JWTIdentity
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
@@ -71,6 +71,43 @@ class ScriptedHandler(JWTHandler):
         return self.claims
 
 
+PROXY_ERROR: type[ProxyException] = ProxyException
+
+
+class Lookup(Protocol):
+    async def __call__(
+        self, user_id: str | None, *args: LookupArgument, **kwargs: LookupArgument
+    ) -> LiteLLM_UserTable | None: ...
+
+
+class UserLookup(Protocol):
+    get_user_object: Lookup
+
+
+class AuthResult(TypedDict):
+    jwt_claims: JsonRow
+
+
+class AuthOptions(TypedDict):
+    api_key: str
+    jwt_handler: JWTHandler
+    request_data: JsonRow
+    general_settings: JsonRow
+    route: str
+    prisma_client: None
+    user_api_key_cache: UserApiKeyCache
+    parent_otel_span: None
+    proxy_logging_obj: ProxyLogging
+    request_headers: None
+    request_method: str
+
+
+class AuthManager(Protocol):
+    async def auth_builder(self, **kwargs: Unpack[AuthOptions]) -> AuthResult: ...
+
+    def user_api_key_auth_from_result(self, result: AuthResult) -> UserAPIKeyAuth: ...
+
+
 class Resolve:
     def __init__(self, input_value: Input) -> None:
         self.input = input_value
@@ -103,9 +140,10 @@ class Resolve:
         logger: Logger = getLogger(PROXY_LOGGER)
         logger.addHandler(self.warnings)
         # each helper call runs in its own process, so the loader assignment needs no restore
-        handle_jwt.get_user_object = self.absent_user
+        lookup = cast(UserLookup, handle_jwt)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L90
+        lookup.get_user_object = self.absent_user
         try:
-            if self.input.get("mode", "compose") == "resolve_identity":
+            if self.input.get("mode") == "resolve_identity":
                 payload = await self.resolved(handler, cache, logging)
             else:
                 payload = await self.composed(handler, cache, logging)
@@ -120,7 +158,8 @@ class Resolve:
         logging: ProxyLogging,
     ) -> JsonRow:
         try:
-            result = await JWTAuthManager.auth_builder(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2391-L2406
+            manager = cast(AuthManager, JWTAuthManager)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2391-L2406
+            result = await manager.auth_builder(
                 api_key=self.input["token"],
                 jwt_handler=handler,
                 request_data={},
@@ -133,8 +172,8 @@ class Resolve:
                 request_headers=None,
                 request_method="POST",
             )
-            auth = JWTAuthManager.user_api_key_auth_from_result(result)
-        except ProxyException as error:
+            auth = manager.user_api_key_auth_from_result(result)
+        except PROXY_ERROR as error:
             return self.auth_payload(None, error_fields(error))
         fields = JSON.validate_python(ROW.validate_json(auth.model_dump_json()))
         return self.auth_payload(fields, None)
@@ -149,7 +188,7 @@ class Resolve:
             identity = await JWTAuthManager.resolve_identity(
                 self.input["token"], handler, None, cache, None, logging
             )
-        except ProxyException as error:
+        except PROXY_ERROR as error:
             return self.identity_payload(None, error_fields(error))
         return self.identity_payload(identity_fields(identity), None)
 
@@ -197,4 +236,5 @@ def identity_fields(identity: JWTIdentity) -> JsonRow:
 
 
 def run(input_value: Input) -> JsonValue:
-    return JSON.validate_python(asyncio.run(Resolve(input_value).value()))
+    payload = asyncio.run(Resolve(input_value).value())
+    return JSON.validate_python(payload)

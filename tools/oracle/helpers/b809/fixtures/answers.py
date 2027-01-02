@@ -1,6 +1,8 @@
+from typing import TypedDict
+
 from fastapi import HTTPException
 from litellm.proxy._types import ResetSpendRequest
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from .tables import (
     BudgetTable,
@@ -22,6 +24,14 @@ from .types import (
     Call,
     SpendResetFunction,
 )
+
+HTTP_ERROR: type[HTTPException] = HTTPException
+
+
+class Issue(TypedDict):
+    loc: list[str | int]
+    type: str
+    msg: str
 
 
 def result(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3880-L4130
@@ -59,7 +69,7 @@ def empty(status: int, detail: JsonValue) -> Answer:
 
 def validation_issues(error: ValidationError) -> list[JsonValue]:
     issues: list[JsonValue] = []
-    for issue in error.errors(include_url=False):
+    for issue in TypeAdapter(list[Issue]).validate_json(error.json(include_url=False)):
         loc: list[JsonValue] = ["body"]
         loc.extend(issue["loc"])
         issue_value: dict[str, JsonValue] = {"type": issue["type"], "loc": loc, "msg": issue["msg"]}
@@ -84,7 +94,7 @@ async def spend_answer(input_value: dict[str, JsonValue], reset: SpendResetFunct
             data=data,
             user_api_key_dict=caller_auth(call["caller"]),
         )
-    except HTTPException as error:
+    except HTTP_ERROR as error:
         return result(
             call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters
         )
@@ -103,7 +113,7 @@ async def budget_answer(input_value: dict[str, JsonValue], reset: BudgetResetFun
             user_id=call["user_id"],
             user_api_key_dict=caller_auth(call["caller"]),
         )
-    except HTTPException as error:
+    except HTTP_ERROR as error:
         return result(
             call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters
         )

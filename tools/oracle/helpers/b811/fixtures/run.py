@@ -105,11 +105,14 @@ async def answer(router: APIRouter, spec: Spec) -> Outcome:
         headers["litellm-changed-by"] = spec["litellm_changed_by"]
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://oracle") as client:
-        response = await client.post(
-            "/team/delete", json={"team_ids": spec["team_ids"]}, headers=headers
-        )
+        body = {"team_ids": spec["team_ids"]}
+        response = await client.post("/team/delete", json=body, headers=headers)
     for _ in range(DRAIN_TURNS):
         await asyncio.sleep(0)
+    return outcome(response, world)
+
+
+def outcome(response: Response, world: World) -> Outcome:
     deleted_teams = (
         DELETE_RESULT.validate_json(response.text)["deleted_teams"]
         if response.status_code == HTTPStatus.OK
@@ -127,7 +130,7 @@ async def answer(router: APIRouter, spec: Spec) -> Outcome:
         "key_archives": world.key_archives,
         "key_audits": world.key_audits,
         "users": [
-            {"user_id": user.user_id, "teams": user.teams or []} for user in world.users
+            {"user_id": user.user_id, "teams": user.teams} for user in world.users
         ],
         "memberships": [
             {"user_id": user_id, "team_id": team_id}

@@ -11,6 +11,7 @@ from litellm.proxy._types import (
     ProxyException,
     UserAPIKeyAuth,
 )
+from litellm.proxy.auth.password_policy import get_hibp_client
 from litellm.proxy.management_endpoints import password_endpoints, session_endpoints
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
@@ -75,14 +76,12 @@ class InjectedError(RuntimeError):
 def detail_answer(function: str, error: HTTPException) -> JsonValue:
     raw = cast(JsonValue, error.detail)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/password_endpoints.py#L52-L54
     detail = DETAIL.validate_python(raw)
-    return JSON.validate_python(
-        {"function": function, "status": error.status_code, "body": {"detail": detail}}
-    )
+    return {"function": function, "status": error.status_code, "body": {"detail": detail}}
 
 
 def proxy_answer(function: str, error: ProxyException) -> JsonValue:
     status = int(error.code) if error.code.isdigit() else 500
-    body = {
+    body: JsonValue = {
         "error": {
             "message": error.message,
             "type": ProxyErrorTypes(error.type).value,
@@ -90,12 +89,14 @@ def proxy_answer(function: str, error: ProxyException) -> JsonValue:
             "code": error.code,
         }
     }
-    return JSON.validate_python({"function": function, "status": status, "body": body})
+    return {"function": function, "status": status, "body": body}
 
 
 def internal_answer(function: str) -> JsonValue:
-    body = {"error": {"message": "Internal server error", "type": "internal_server_error"}}
-    return JSON.validate_python({"function": function, "status": 500, "body": body})
+    body: JsonValue = {
+        "error": {"message": "Internal server error", "type": "internal_server_error"}
+    }
+    return {"function": function, "status": 500, "body": body}
 
 
 def change_answer(step: Step, auth: Auth) -> JsonValue:
@@ -108,7 +109,7 @@ def change_answer(step: Step, auth: Auth) -> JsonValue:
             password_endpoints.change_password(
                 data=request,
                 user_api_key_dict=auth(step["caller"]),
-                hibp_client=password_endpoints.get_hibp_client(),
+                hibp_client=get_hibp_client(),
             )
         )
     except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/password_endpoints.py#L100-L103
@@ -117,13 +118,11 @@ def change_answer(step: Step, auth: Auth) -> JsonValue:
         return proxy_answer("change_password", error)
     except (ValidationError, InjectedError):
         return internal_answer("change_password")
-    return JSON.validate_python(
-        {
-            "function": "change_password",
-            "status": 200,
-            "body": {"user_id": answer.user_id, "message": answer.message},
-        }
-    )
+    return {
+        "function": "change_password",
+        "status": 200,
+        "body": {"user_id": answer.user_id, "message": answer.message},
+    }
 
 
 def logout_answer(step: Step, auth: Auth) -> JsonValue:
@@ -135,14 +134,12 @@ def logout_answer(step: Step, auth: Auth) -> JsonValue:
     except InjectedError:
         return internal_answer("logout")
     cookie = response.headers["set-cookie"]
-    return JSON.validate_python(
-        {
-            "function": "logout",
-            "status": 200,
-            "body": {"message": answer.message},
-            "set_cookie": cookie,
-        }
-    )
+    return {
+        "function": "logout",
+        "status": 200,
+        "body": {"message": answer.message},
+        "set_cookie": cookie,
+    }
 
 
 def revoke_answer(step: Step, auth: Auth) -> JsonValue:
@@ -155,7 +152,7 @@ def revoke_answer(step: Step, auth: Auth) -> JsonValue:
             litellm_changed_by=step["changed_by"],
         )
     )
-    return JSON.validate_python({"function": "revoke", "revoked": revoked})
+    return {"function": "revoke", "revoked": revoked}
 
 
 def step_answer(scenario: Scenario, step: Step, auth: Auth) -> JsonValue:
@@ -177,4 +174,4 @@ def run_input(input_value: Input, world: World, auth: Auth) -> JsonValue:
         answers = [step_answer(scenario, step, auth) for step in input_value["steps"]]
     finally:
         time.time = clock
-    return JSON.validate_python({"answers": answers, "effects": scenario.effects})
+    return {"answers": answers, "effects": JSON.validate_python(scenario.effects)}
