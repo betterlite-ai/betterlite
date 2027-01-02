@@ -45,14 +45,14 @@ macro_rules! models {
 }
 
 const FLOAT: Rule = Number(Kind::Float, Unbounded, Unbounded);
-const UNIT: Rule = Number(Kind::Float, Included(0.0), Included(1.0));
-const FRACTION: Rule = Number(Kind::Float, Excluded(0.0), Included(1.0));
-const POSITIVE: Rule = Number(Kind::Float, Excluded(0.0), Unbounded);
-const NONNEGATIVE: Rule = Number(Kind::Float, Included(0.0), Unbounded);
-const COUNT: Rule = Number(Kind::Integer, Excluded(0.0), Unbounded);
-const SIZE: Rule = Number(Kind::Integer, Included(0.0), Unbounded);
-const LIMIT: Rule = Number(Kind::Integer, Included(1.0), Unbounded);
-const TIER: Rule = Number(Kind::Integer, Included(1.0), Included(4.0));
+const UNIT: Rule = Number(Kind::Float, Included(0.0_f64), Included(1.0_f64));
+const FRACTION: Rule = Number(Kind::Float, Excluded(0.0_f64), Included(1.0_f64));
+const POSITIVE: Rule = Number(Kind::Float, Excluded(0.0_f64), Unbounded);
+const NONNEGATIVE: Rule = Number(Kind::Float, Included(0.0_f64), Unbounded);
+const COUNT: Rule = Number(Kind::Integer, Excluded(0.0_f64), Unbounded);
+const SIZE: Rule = Number(Kind::Integer, Included(0.0_f64), Unbounded);
+const LIMIT: Rule = Number(Kind::Integer, Included(1.0_f64), Unbounded);
+const TIER: Rule = Number(Kind::Integer, Included(1.0_f64), Included(4.0_f64));
 const FORMAT: Rule = Literal(&["json_schema", "json_object"]);
 models! {
     Router (false) {
@@ -74,7 +74,7 @@ models! {
         "adaptive": Boolean, "adaptive_weights": Nested(Model::Weights), "tier_distance_penalty": NONNEGATIVE,
         "adaptive_eligible": Literal(&["all", "classified_tier"]), "escalation_keywords": Maybe(&List),
         "keyword_tier_rules": Maybe(&Rows(Model::Keyword)), "stall_escalation_enabled": Boolean,
-        "stall_escalation_window": COUNT, "stall_escalation_repeat_threshold": Number(Kind::Integer, Included(2.0), Unbounded),
+        "stall_escalation_window": COUNT, "stall_escalation_repeat_threshold": Number(Kind::Integer, Included(2.0_f64), Unbounded),
         "plan_mode_min_tier": Maybe(&Text), "plan_mode_patterns": Maybe(&Strings), "max_tokens_from_tier_model": Boolean,
         "route_housekeeping_to_cheapest_tier": Boolean, "housekeeping_patterns": Maybe(&Strings),
         "context_compaction": Union(Model::Compaction, "ContextCompactionConfig", "literal[False]"), "enable_context_window_escalation": Boolean,
@@ -94,8 +94,8 @@ models! {
         "scoring_mode": Literal(&["binary", "match_count"]),
     }
     Compaction (true) {
-        "model": Maybe(&Text), "trigger_ratio": Number(Kind::Float, Excluded(0.0), Excluded(1.0)),
-        "max_tokens": Number(Kind::Integer, Included(512.0), Unbounded), "timeout_seconds": POSITIVE
+        "model": Maybe(&Text), "trigger_ratio": Number(Kind::Float, Excluded(0.0_f64), Excluded(1.0_f64)),
+        "max_tokens": Number(Kind::Integer, Included(512.0_f64), Unbounded), "timeout_seconds": POSITIVE
     }
     Weights (false) { "quality": UNIT, "cost": UNIT }
     Classifier (false) {
@@ -113,8 +113,8 @@ models! {
         "threshold_step": NONNEGATIVE, "max_output_tokens": LIMIT, "calibration": Maybe(&Nested(Model::Calibration)),
         "response_format": FORMAT,
     }
-    Calibration (true) { "version": Required(&Text), "slope": Required(&Number(Kind::Float, Included(0.0), Included(20.0))),
-        "intercept": Required(&Number(Kind::Float, Included(-20.0), Included(20.0))) }
+    Calibration (true) { "version": Required(&Text), "slope": Required(&Number(Kind::Float, Included(0.0_f64), Included(20.0_f64))),
+        "intercept": Required(&Number(Kind::Float, Included(-20.0_f64), Included(20.0_f64))) }
     Joint (true) {
         "efficient_tier": Text, "capable_tier": Text, "efficient_profile": Maybe(&Text), "capable_profile": Maybe(&Text),
         "harness": Maybe(&Text), "efficient_profile_preset": Maybe(&Text), "capable_profile_preset": Maybe(&Text),
