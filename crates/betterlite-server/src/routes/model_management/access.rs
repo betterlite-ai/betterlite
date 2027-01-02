@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -9,13 +10,31 @@ use betterlite_server_management::access_group_read::protocols::tables::AccessGr
 use betterlite_server_management::model_listing::access::{
     AccessLookups, NotAMember, TeamListing, TeamMissing,
 };
-use betterlite_server_management::team_fields::tables::team_table;
+use betterlite_server_management::team_fields::tables::{team_table, user_table};
 use serde::Deserialize;
 
 use super::state::RouteState;
 use crate::agent_rows::listing::get_all_agents_from_db;
-use crate::model_team_scope::postgres::PostgresScopeReads;
-use crate::model_team_scope::reads::TeamScopeReads as _;
+use betterlite_server_base::team_access::{
+    access::{OrgRoles, TeamAccess},
+    caller::TeamCaller,
+    error::TeamAccessError,
+};
+use betterlite_server_management::{
+    team_info::access::validate_membership, user_fields::projections::holds_org_admin,
+};
+
+struct ListingRoles(RoutedStores);
+#[async_trait]
+impl OrgRoles for ListingRoles {
+    async fn is_org_admin(&self, user: &str, organization: &str) -> Result<bool, TeamAccessError> {
+        let store = self.0.read_target();
+        let session = store.session().await.map_err(|_| TeamAccessError::Denied)?;
+        let lookup = user_table(Some(&session)).find_by_id(user).await;
+        let row = lookup.map_err(|_error| TeamAccessError::Denied)?;
+        Ok(holds_org_admin(row.as_ref(), organization))
+    }
+}
 
 // The team, membership, access group and agent ceiling reads get_available_models_for_user makes.
 pub(crate) struct RouteAccess<'state> {
@@ -87,33 +106,20 @@ impl AccessLookups for RouteAccess<'_> {
         key: &UserAPIKeyAuth,
         team: &TeamListing,
     ) -> Result<(), NotAMember> {
-        let Some(fields) = CallerFields::try_from(key).ok() else {
-            return Err(NotAMember {
-                team_id: team.team_id.clone(),
-            });
+        let denied = || NotAMember {
+            team_id: team.team_id.clone(),
         };
-        let Some(user_id) = fields.user_id else {
-            return Err(NotAMember {
-                team_id: team.team_id.clone(),
-            });
-        };
-        let reads = PostgresScopeReads {
-            client: self.state.stores.as_ref().map(RoutedStores::client),
-        };
-        let teams = reads
-            .user_teams(&user_id)
+        let stores = self.state.stores.as_ref().ok_or_else(denied)?;
+        let table = team_table(Some(stores.client())).map_err(|_| denied())?;
+        let lookup = table.find_by_id(&team.team_id);
+        let found = lookup.await.map_err(|_| denied())?;
+        let row = found.ok_or_else(denied)?;
+        let caller = TeamCaller::try_from(key).map_err(|_error| denied())?;
+        let org_roles = Arc::new(ListingRoles(stores.clone()));
+        let access = TeamAccess { org_roles };
+        validate_membership(&caller, &row, &access)
             .await
-            .map_err(|_error| NotAMember {
-                team_id: team.team_id.clone(),
-            })?;
-        let member = teams.is_some_and(|found| found.iter().any(|id| id.as_str() == team.team_id));
-        if member {
-            Ok(())
-        } else {
-            Err(NotAMember {
-                team_id: team.team_id.clone(),
-            })
-        }
+            .map_err(|_error| denied())
     }
 
     async fn team_access_group_models(&self, team: Option<&TeamListing>) -> Vec<String> {
@@ -192,7 +198,6 @@ fn group_grants_key(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct CallerFields {
-    user_id: Option<String>,
     token: Option<String>,
     team_id: Option<String>,
     access_group_ids: Option<Vec<String>>,

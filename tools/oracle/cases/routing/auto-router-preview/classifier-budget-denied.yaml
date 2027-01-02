@@ -1,0 +1,133 @@
+kind: http_scenario
+name: auto-router-preview-classifier-budget-denied
+config: |-
+  general_settings: {master_key: sk-test, database_url: "{{postgres}}", store_model_in_db: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast, input_cost_per_token: 0.000001}
+    - model_name: outside
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-outside}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {STORE_MODEL_IN_DB: "true"}
+setup:
+  users: [{user_id: preview-owner}, {user_id: member}]
+  keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}]
+steps:
+  - name: issue-exhausted-key
+    request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {key: sk-exhausted-preview, user_id: preview-owner, max_budget: 0}
+    capture: [{name: issued, pointer: /body/key, secret: true}]
+  - name: deny-classifier-before-provider-call
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-exhausted-preview, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    capture: [{name: denied, pointer: /body/error/type}]
+    compare:
+      body: whole
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: Budget denial wording differs.}
+  - name: create-restricted-team
+    request:
+      method: POST
+      path: /team/new
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_alias: restricted
+        members_with_roles: [{role: user, user_id: member}]
+        team_member_permissions: [/auto_router/manage]
+        models: [fast, strong, judge]
+    capture: [{name: team, pointer: /body/team_id}]
+  - name: admin-visible
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_id: "${capture.team}"
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [fast]}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    capture: [{name: visible, pointer: /body/routed_model_configured}]
+    compare: {body: whole}
+  - name: admin-global-selection
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [outside]}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    capture: [{name: global, pointer: /body/routed_model_configured}]
+    compare: {body: whole}
+  - name: admin-hidden
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_id: "${capture.team}"
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [outside]}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    capture: [{name: hidden, pointer: /body/routed_model_configured}]
+    compare: {body: whole}
+  - name: admin-missing-team
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        team_id: "absent"
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [fast]}
+          keyword_tier_rules: [{keywords: [hello], tier: SIMPLE}]
+    capture: [{name: missing-team, pointer: /body/detail/error}]
+    compare: {body: whole}
+
+  - name: add-adaptive-candidate
+    request:
+      method: POST
+      path: /model/new
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model_name: live-candidate
+        litellm_params: {model: openai/gpt-4o-mini, api_key: sk-live, input_cost_per_token: 0.000002}
+        model_info:
+          mode: chat
+          adaptive_router_preferences: {quality_tier: 2, strengths: [general]}
+    capture: [{name: candidate, pointer: /body/model_id}]
+  - name: adaptive-preview-uses-the-new-deployment
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          adaptive: true
+          adaptive_eligible: all
+          adaptive_weights: {quality: 0, cost: 1}
+          tier_distance_penalty: 0
+          tiers: {MEDIUM: [live-candidate], COMPLEX: [fast]}
+    capture: [{name: adaptive, pointer: /body/routed_model}]
+    compare: {body: whole}
