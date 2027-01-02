@@ -1,0 +1,125 @@
+id: B10723
+title: Python Router messages calls read the module settings at every call, as a direct messages call does
+description: >-
+  The Python Router builds its Anthropic Messages session once and never asks the package for its settings again. `generic_executors` (crates/betterlite-python/src/router_call/executors.rs L35-L49) calls `MessagesCore::build("{}", SecretLookup::environment_only())` when the Router is constructed. The Router's executor then hands core `CallSettings::default()` (crates/betterlite-sdk/src/router_generic/messages_input.rs L55-L59), and `impl MessagesDispatcher for MessagesCore` (crates/betterlite-python/src/router_call/dispatcher.rs L22-L62) passes that input on unchanged. So a Router messages call ignores betterlite.drop_params, betterlite.reasoning_auto_summary, betterlite.use_chat_completions_url_for_anthropic_messages and betterlite.max_tokens, and once B10722 lands its prompt caching comes only from LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING and LITELLM_ANTHROPIC_PROMPT_CACHING_TTL as they stood at construction. LiteLLM's Router.aanthropic_messages and Router.anthropic_messages are factory wrappers over litellm.anthropic_messages (router.py L1910-L1914), and every attempt awaits it with the picked deployment's params (router.py L5334-L5387), so each attempt reads the module attributes when it runs. A direct betterlite call already does: calls.py builds a new session per call from session_settings and puts call_settings() into every payload.
+
+
+  What litellm.anthropic_messages reads from the module at the call, checked at the pin, and where betterlite's core takes it:
+
+  - litellm.enable_anthropic_prompt_caching in get_default_injection_points (anthropic_cache_control_hook.py L742) and litellm.anthropic_prompt_caching_ttl in _default_control (L642): B10722's `prompt_caching` {enabled, ttl} in the session settings text.
+
+  - litellm.drop_params, or'ed with the call's own drop_params (handler.py L644), in _apply_sampling_param for temperature, top_p and top_k (common_utils.py L520) and in _maybe_drop_speed_param (chat/transformation.py L457): core's `CallSettings.behavior.drop_params`. The module default comes from LITELLM_DROP_PARAMS (litellm/__init__.py L249).
+
+  - litellm.reasoning_auto_summary, or LITELLM_REASONING_AUTO_SUMMARY read at each call (pass_through/utils.py L62-L64, applied at handler.py L648-L654): core's `behavior.reasoning_auto_summary`. The module default is False (litellm/__init__.py L374).
+
+  - litellm.use_chat_completions_url_for_anthropic_messages in _should_route_to_responses_api (handler.py L83): core's `use_chat_completions_url`, default from LITELLM_USE_CHAT_COMPLETIONS_URL_FOR_ANTHROPIC_MESSAGES (litellm/__init__.py L252-L254). In a Python session it only decides whether an OpenAI model lands on the chat or the Responses bridge, and both are unbuilt there (docs/deviations/B7843.yaml).
+
+  call_settings() also carries default_max_tokens from betterlite.max_tokens. LiteLLM doesn't read litellm.max_tokens here, since max_tokens is a required argument of anthropic_messages; the value rides along unchanged so a Router call and a direct call get the same core input.
+
+  Not read on this path: litellm.api_key, litellm.api_base, litellm.proxy_auth and litellm.modify_params. AnthropicModelInfo takes the key and base from the call and the environment only (common_utils.py L1123-L1137). litellm.api_base appears only in targets_openai_api (anthropic_cache_control_hook.py L111-L121) for an OpenAI model, and such a model then fails on an unbuilt bridge in a Python session. So the Router reads no key, base or proxy header from the module, and this task adds none.
+
+
+  The fix stays inside betterlite-python and changes no Cargo.toml, so no crate edge moves (`cargo metadata --no-deps`: betterlite-python already depends on betterlite-core, -config, -provider, -router-ports and -sdk). The Router's dispatcher overrides the input's settings per dispatch the way the server's Router dispatcher does (crates/betterlite-server/src/routes/anthropic_messages/gateway.rs L156-L162), and gets the values from the same Python functions a direct call uses. It reads them in the dispatcher, not in _router/calls.py, because fallback hops, generic_call with call_type anthropic_messages and the compaction summary (crates/betterlite-router-ports/src/completion_ports/compaction/summary.rs L109) reach it without passing that Python entry. B10722's names below are as they stand on its branch at 449623ada9d (pull request 5168).
+
+
+  1. calls.py (crates/betterlite-python/python/betterlite/_messages/calls.py). Move the prompt caching dict B10722 builds inside session_settings into `prompt_caching() -> dict[str, JsonValue]`, and call it from session_settings. Add `router_settings() -> str`, with one comment line saying the native router calls it by name. It builds `settings: dict[str, JsonValue] = {"settings": call_settings(), "prompt_caching": prompt_caching()}` and returns `json.dumps(settings)`, the way session_settings ends; a body of one `return json.dumps(...)` line trips the Python no-one-line-functions rule.
+
+  2. Module `router_call::dispatcher::globals`, in the new crates/betterlite-python/src/router_call/dispatcher/globals.rs with `pub(super) mod globals;` in dispatcher.rs, since executors.rs builds its reader. It holds `SettingsWire { settings: CallSettings, prompt_caching: PromptCaching }`, a Deserialize struct with `#[serde(deny_unknown_fields)]` and both fields required. PromptCaching is B10722's struct in messages/convert.rs, so crates/betterlite-python/src/messages.rs turns `mod convert;` into `pub(crate) mod convert;`. It holds `#[async_trait] pub(crate) trait SettingsSource: Send + Sync { async fn read(&self) -> Result<String, SettingsError>; }`. SettingsError is the module's thiserror enum, like BuildError in router_call/assembly.rs L37: the Python error, the join error, the serde_path_to_error parse error and B10722's SessionError, each a #[from] source, with messages that name router_settings or the settings wire. And it holds `pub(crate) struct PackageSettings { pub(crate) tasks: TaskTracker }` (tokio_util's TaskTracker, already a dependency). Its read calls `self.tasks.spawn_blocking`, and inside `Python::attach` it imports betterlite._messages.calls, calls router_settings and extracts the str. That is how crates/betterlite-python/src/interactions/bridge.rs L204-L211 reads betterlite._responses.calls.session_settings on its TaskTracker; clippy.toml L40 refuses a bare tokio::task::spawn_blocking. The GIL is held only inside that closure, so it is free again before the provider call.
+
+  3. dispatcher.rs. `pub(crate) struct RouterMessages { pub(crate) core: MessagesCore, pub(crate) settings: Arc<dyn SettingsSource> }` takes over the MessagesDispatcher impl, and `impl MessagesDispatcher for MessagesCore` goes. dispatch reads the text, parses it into SettingsWire with `serde_path_to_error::deserialize` (already a dependency; router_call/settings/retry.rs L21 uses it) so a wrong value names its path, and sets `input.settings` to the wire's settings. It gets the cache settings from B10722's `cache_settings(Some(&wire.prompt_caching), &self.core.host.environment)`, made pub(crate), and calls the core's dispatch_native with them. The read, the parse and cache_settings each fail with a SettingsError, and dispatch turns it into `MessagesFailure::plain(error.to_string())` in one place, the way crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/failure.rs renders its typed errors for the port. The router raises that as a plain Exception. hidden_params_of, stamp_hidden, chat and redactor stay as they are and reach the host through `self.core`.
+
+  4. messages/session.rs (after B10722). dispatch_native gains a `caching: Settings` parameter (prompt_cache_accounting::Settings, a Copy type) and builds its CacheInjection from it; `messages()` passes `self.prompt_caching`. cache_settings becomes pub(crate) and otherwise keeps its body, so the router and the session share one conversion of the Python caching wire. Its None arm stays, since the router's core is still built from "{}", but its comment goes stale: say that a session built without Python's settings starts from the gateway's environment defaults, and drop the claim that Router calls use them.
+
+  5. executors.rs. generic_executors builds the core as today and lends it to video_entries, then wraps it: `messages: Arc::new(RouterMessages { core: messages, settings: Arc::new(PackageSettings { tasks: TaskTracker::new() }) })`. Building the wrapper never touches the interpreter, so router_call::executors::tests keeps running without Python. Executors.messages is already an `Arc<dyn MessagesDispatcher>`, so assembly/ports/generic.rs doesn't change.
+
+
+  Tests.
+
+  - router_call::dispatcher::tests, in the new crates/betterlite-python/src/router_call/dispatcher/tests.rs with `mod tests;` in dispatcher.rs. A test source (a struct in tests.rs implementing SettingsSource over an `Arc<Mutex<String>>` the test can change between calls) stands in for Python. The core is built from `{"environment":{"ANTHROPIC_API_KEY":"sk-test"}}`, so the environment leaves caching off, and the requests go to a betterlite-http-fixture upstream as in messages/session/tests.rs. Cover these: a source with caching enabled and ttl "1h" marks the system prompt and the last turn with `{"type":"ephemeral","ttl":"1h"}`. One RouterMessages whose source flips caching from off to on between two dispatches sends the first body without cache_control and the second with the marks. behavior.drop_params true sends no temperature for claude-opus-4-7 with temperature 0.5, and false fails the dispatch with status 400 and class UnsupportedParamsError. behavior.reasoning_auto_summary true turns thinking `{"type":"enabled","budget_tokens":1024}` into the same object plus `"display":"summarized"`. use_chat_completions_url_for_anthropic_messages true makes an openai/gpt-4o dispatch answer `MessagesNativeCallResult::Chat`, and false answers `MessagesNativeCallResult::Responses`, with no upstream call. An answer with an extra api_key key, or with a string behavior.drop_params, fails the dispatch with a message that names api_key or the path settings.behavior.drop_params.
+
+  - B10722's router_dispatch_uses_environment_defaults in messages/session/tests.rs dispatches through MessagesCore's MessagesDispatcher impl, and that impl goes. Move it into dispatcher/tests.rs as the first RouterMessages case, with its `MessagesDispatcher as _` import, and keep its assertions: the turn marked with ttl 5m, and the forwarded enable_prompt_caching false neither turning caching off nor reaching the body. Only its source of settings changes: the test source answers caching enabled with ttl "5m" while the environment leaves it off, and the test takes a name that says so. The environment arm stays covered by the environment and empty_environment cases of session_cache_settings.
+
+  - crates/betterlite-python/tests/test_router_messages_settings.py, new, since tests/test_router_calls.py is at the 1000-line limit. Each test builds a betterlite Router and a litellm.Router (through importlib and a Protocol, as tests/test_mock_pricing.py L110-L111 does) over the same model_list on one MessagesServer: model_name claude-group, model anthropic/claude-sonnet-4-5 (anthropic/claude-opus-4-7 for drop_params), api_base server.url and api_key GOOD_KEY, built with the `deployment` helper of tests/test_native_router_call.py, and num_retries 0. Only after both Routers exist does a test set the module attributes, on both modules, with monkeypatch.setattr; use B10722's `cache_globals` from tests/test_anthropic_messages.py for the caching pair, imported, not copied. Then it awaits `anthropic_messages(model="claude-group", messages=..., max_tokens=2048, ...)` on both Routers and compares the named fields of the two recorded bodies. test_router_cache_global makes one call with the flag False and finds no cache_control in either body, sets it True, and finds the system prompt (SYSTEM_BLOCKS) and the last turn marked `{"type":"ephemeral"}` in both second bodies. test_router_cache_ttl sets the flag True with ttl "1h" and expects ttl "1h" in every mark. test_router_drop_params sends temperature 0.5 to claude-opus-4-7: with drop_params False both Routers raise, and the two exception class names match (UnsupportedParamsError, from LiteLLM's _apply_sampling_param), and after it is set True neither body holds temperature. test_router_auto_summary is parametrized over the module attribute and `monkeypatch.setenv("LITELLM_REASONING_AUTO_SUMMARY", "true")` after construction, sends THINKING from messages_server.py, and expects the same thinking in both bodies with display "summarized".
+
+  - The messages tests of test_router_calls.py and test_anthropic_messages.py, the native router tests of test_native_router_call.py that reach the messages dispatch (test_messages_stream, test_async_calls_priority, test_async_calls_bad_model), and the session and executor tests in Rust keep passing.
+scope:
+  paths:
+  - crates/betterlite-python/python/betterlite/_messages/calls.py
+  - crates/betterlite-python/src/messages.rs
+  - crates/betterlite-python/src/messages/session.rs
+  - crates/betterlite-python/src/messages/session/tests.rs
+  - crates/betterlite-python/src/router_call/dispatcher.rs
+  - crates/betterlite-python/src/router_call/dispatcher/globals.rs
+  - crates/betterlite-python/src/router_call/dispatcher/tests.rs
+  - crates/betterlite-python/src/router_call/executors.rs
+  - crates/betterlite-python/tests/test_router_messages_settings.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1910-L1914
+  why: Router.aanthropic_messages and Router.anthropic_messages are factory wrappers over litellm.anthropic_messages.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5334-L5387
+  why: Each attempt picks a deployment and awaits litellm.anthropic_messages with its params, so every attempt, retries and fallback hops included, reads the module attributes anew.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L73-L89
+  why: _should_route_to_responses_api reads litellm.use_chat_completions_url_for_anthropic_messages at the call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L639-L654
+  why: The handler passes the call's own drop_params to the optional-param filter and adds display summarized to thinking when auto summary is on.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/utils.py#L62-L64
+  why: is_reasoning_auto_summary_enabled reads litellm.reasoning_auto_summary or LITELLM_REASONING_AUTO_SUMMARY at each call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/common_utils.py#L505-L528
+  why: _apply_sampling_param drops temperature, top_p or top_k for a model without sampling params when litellm.drop_params or the call's flag is on, and raises a 400 UnsupportedParamsError otherwise.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/chat/transformation.py#L446-L471
+  why: _maybe_drop_speed_param reads litellm.drop_params the same way for speed.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L717-L763
+  why: get_default_injection_points reads litellm.enable_anthropic_prompt_caching at the call, and only True counts.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L633-L645
+  why: _default_control reads litellm.anthropic_prompt_caching_ttl at the call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/common_utils.py#L1123-L1137
+  why: The Anthropic key and base come from the call and the environment, never from a module attribute, so the Router reads neither from the package.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L248-L254
+  why: The module defaults for max_tokens, drop_params and use_chat_completions_url_for_anthropic_messages and the environment variables they start from.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L374
+  why: reasoning_auto_summary starts False.
+dod:
+- text: "A Python Router messages call reads the package's call settings and prompt caching settings through router_settings at every dispatch, and the router_call::dispatcher tests show the breakpoints with their TTL, a flipped setting reaching the next dispatch, the dropped temperature and its refusal, the summarized thinking, the chat or Responses pick, and a failing call for an unknown key or a wrong value."
+  proof: [router-dispatch]
+- text: "A betterlite Router and LiteLLM's Router, both built before the module attributes change, send the same cache breakpoints, drop the same temperature, summarize the same thinking from the attribute or the environment variable, and raise the same exception class while drop_params is off. The direct and native router messages tests still pass."
+  proof: [python-calls]
+- text: "MessagesCore no longer answers the router's MessagesDispatcher, the session's dispatch takes its cache settings from its caller, calls.py reads the prompt caching attributes in one place, the Rust router reads no module attribute itself, and the session and executor tests still pass."
+  proof: [python-native, no-copies]
+checks:
+  optional: []
+  commands:
+  - id: router-dispatch
+    why: the router dispatcher still reads nothing per call, drops a setting, lets an unknown key through, or parses the text into different core settings
+    run: grep -q 'router_settings' crates/betterlite-python/src/router_call/dispatcher/globals.rs && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::dispatcher::tests::/)'
+  - id: python-native
+    why: the session's dispatch, its cache settings arms or the executors broke when the dispatcher moved to RouterMessages
+    run: test -z "$(grep -rn 'impl MessagesDispatcher for MessagesCore' crates/betterlite-python/src)" && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^messages::session::tests::/) | test(/^router_call::executors::tests::/)'
+  - id: python-calls
+    why: a Router messages call sends a body that differs from LiteLLM's Router once a module attribute changes, or a direct messages or Router call broke
+    run: grep -q '^def router_settings' crates/betterlite-python/python/betterlite/_messages/calls.py && grep -q '^def test_router_' crates/betterlite-python/tests/test_router_messages_settings.py && uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_messages_settings.py crates/betterlite-python/tests/test_anthropic_messages.py crates/betterlite-python/tests/test_router_calls.py crates/betterlite-python/tests/test_native_router_call.py -k 'messages or priority or bad_model'
+  - id: no-copies
+    why: MessagesCore still answers the router, calls.py builds the prompt caching settings twice, or the Rust router reads module attributes itself instead of calling router_settings
+    run: test -z "$(grep -rn 'impl MessagesDispatcher for MessagesCore' crates/betterlite-python/src)" && test "$(grep -c 'betterlite.enable_anthropic_prompt_caching' crates/betterlite-python/python/betterlite/_messages/calls.py)" -eq 1 && test -z "$(grep -rn --exclude=tests.rs 'getattr' crates/betterlite-python/src/router_call/dispatcher.rs crates/betterlite-python/src/router_call/dispatcher)"
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The Router's video executors have the same build-once gap on another seam. video_entries (executors.rs L51-L75) gives VideoClient the resource_sdk_settings of the environment and drop_params false, while LiteLLM reads litellm.api_key and litellm.openai_key (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/videos/transformation.py#L85) and litellm.drop_params (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/utils.py#L29-L34) at each call. The fix sits in betterlite-sdk's VideoClient. The server builds one too (crates/betterlite-server/src/app/inference/router_calls.rs L300), and the fix moves keys, so it is the architect's to place."
+- "litellm.callbacks on this path, the async wrapper's pre-request hooks and web search short-circuit (handler.py L285-L338): B1118's entry pipeline, and neither Python entry runs it (B10722)."
+- "The module api_key, api_base and proxy auth headers a direct messages call sends (calls.py session_settings, call_api_base and merged_headers), although LiteLLM's messages path reads none of them: the Router keeps not reading them, and the direct path is not changed here."
+- "Where the breakpoints go and the double cache pass on the async entry: B10722 and its deviation, unchanged."
+pitfalls:
+- "SettingsWire denies unknown fields and requires both keys on purpose: SessionWire defaults any missing key, so a key spelled one way in router_settings and another in Rust would fall back to the environment without an error."
+- "The native router calls betterlite._messages.calls.router_settings by name, so renaming or moving it fails every Router messages call with a plain Exception that only the pytest check sees; keep the comment line on it."
+- "Never add api_key, api_base or proxy headers to router_settings: LiteLLM's messages path reads no module key or base, and RouterMessages never calls lend_credentials, so the deployment's key or the environment stays the only source."
+- "Call Python only inside the TaskTracker's spawn_blocking, as interactions/bridge.rs does: Python::attach on a runtime worker blocks that worker, and every task queued on it, until the GIL is free."
+- "The dispatch now takes the GIL once per attempt, so a native entry that blocks on the runtime while it holds the GIL would deadlock there. completion (router_call/native.rs L97) and the endpoint calls (router_call/endpoints.rs L102) release it with py.detach before block_on; a new blocking entry that can reach a messages dispatch, such as a compaction summary, must do the same."
+- "Keep the core built once in generic_executors: video_entries borrows its host, and MessagesCore::build parses the bundled catalog, so a build per dispatch would repeat that parse on every attempt."
+- "Set the module attributes after both Routers are built and flip one between two calls on the same Router; a Router built after the assignment can't tell a per-call read from one made at construction."
+- "Send no cache_control_injection_points in the Python Router cache tests. LiteLLM's Router only takes the async entry, whose second cache pass differs from betterlite's single pass only when configured points place no mark (docs/deviations/B10722.yaml); with the global flag alone both mark the system prompt and the last turn, as B10722's test_cache_global shows against acreate."
+- "The environment case of test_router_auto_summary sets LITELLM_REASONING_AUTO_SUMMARY to true, not 1: LiteLLM compares the lowered text with true, while call_settings reads it with docs/compatibility.md's shared parser and takes 1 as on."
+- "Test use_chat_completions_url_for_anthropic_messages on the dispatch result variant in Rust, not through Python: both bridges are unbuilt in a Python session, so only the error text would differ there."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

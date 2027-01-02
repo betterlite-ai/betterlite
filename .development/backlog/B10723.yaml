@@ -1,0 +1,13 @@
+id: B10723
+milestone: R2 bug fixes
+title: Python Router messages calls read the module settings at every call, as a direct messages call does
+status: todo
+depends_on: [B10722]
+file: tasks/B10723-router-messages-module-settings.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
