@@ -19,9 +19,9 @@ use super::{host, json};
 
 const MODEL: &str = "claude-sonnet-4-5";
 const CATALOG: &[u8] = br#"{
-    "claude-sonnet-4-5":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true},
+    "claude-sonnet-4-5":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true,"aliases":["claude-live"]},
     "claude-uncached":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":false},
-    "custom":{"litellm_provider":"openai","mode":"chat","supports_prompt_cache_breakpoint":true},
+    "custom":{"litellm_provider":"openai","mode":"chat","supports_prompt_cache_breakpoint":true,"aliases":["alternate","anthropic/gpt-5.7"]},
     "gpt-5.6":{"litellm_provider":"openai","mode":"chat","supports_prompt_cache_breakpoint":false}
 }"#;
 const TURNS: &str = r#"[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]"#;
@@ -118,10 +118,12 @@ fn assert_defaults(outcome: CacheControlOutcome, control: &str) {
     assert_eq!(Json::List(outcome.messages), messages);
 }
 
-#[test]
-fn global_ttl_marks_system_and_last_turn() {
+#[rstest]
+#[case::canonical(MODEL)]
+#[case::catalog_alias("claude-live")]
+fn global_ttl_marks_system_and_last_turn(#[case] model: &str) {
     let mut kwargs = Extra::new();
-    let outcome = inject(MODEL, ON, &mut kwargs).unwrap();
+    let outcome = inject(model, ON, &mut kwargs).unwrap();
     assert_defaults(outcome, r#"{"type":"ephemeral","ttl":"1h"}"#);
     assert!(kwargs.is_empty());
 }
@@ -151,10 +153,12 @@ fn unsupported_claude_skips_defaults() {
     assert_eq!(outcome.system, Some(Json::Text("be brief".to_owned())));
 }
 
-#[test]
-fn catalog_breakpoint_flag_selects_explicit_mode() {
+#[rstest]
+#[case::canonical("custom")]
+#[case::catalog_alias("alternate")]
+fn catalog_breakpoint_flag_selects_explicit_mode(#[case] model: &str) {
     let mut kwargs = serde_json::from_str(USER_POINT).unwrap();
-    let outcome = inject("custom", Settings::default(), &mut kwargs).unwrap();
+    let outcome = inject(model, Settings::default(), &mut kwargs).unwrap();
     assert_eq!(Json::List(outcome.messages), json(EXPLICIT_USER));
     assert_eq!(
         Json::Object(kwargs),
@@ -172,6 +176,7 @@ fn catalog_denial_overrides_gpt_version() {
 
 #[rstest]
 #[case::provider_prefix("openai/gpt-5.7", None, None, true)]
+#[case::prefix_before_alias("anthropic/gpt-5.7", None, None, false)]
 #[case::environment("openai/gpt-5.7", Some("https://proxy.test"), None, false)]
 #[case::request_base(
     "openai/gpt-5.7",

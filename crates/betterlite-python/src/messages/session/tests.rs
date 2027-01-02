@@ -16,6 +16,7 @@ const ENABLED: &str =
     r#"{"environment":{},"api_key":"sk-test","prompt_caching":{"enabled":true,"ttl":"1h"}}"#;
 const DISABLED: &str =
     r#"{"environment":{},"api_key":"sk-test","prompt_caching":{"enabled":false}}"#;
+const MODEL: &str = "claude-sonnet-4-5";
 const SYSTEM: &str = r#"[{"type":"text","text":"be brief"}]"#;
 const TURNS: &str = r#"[
     {"role":"user","content":[{"type":"text","text":"question"}]},
@@ -49,7 +50,7 @@ fn session_cache_settings(
     assert_eq!(session.prompt_caching, Settings { enabled, ttl });
 }
 
-async fn posted(wire: &str, forwarded: &str) -> Extra {
+async fn posted(model: &str, wire: &str, forwarded: &str) -> Extra {
     let session = MessagesCore::build(wire, SecretLookup::environment_only()).unwrap();
     let server = serve(
         reply("200 OK", &[], r#"{"type":"message"}"#),
@@ -60,7 +61,7 @@ async fn posted(wire: &str, forwarded: &str) -> Extra {
     let payload = format!(
         r#"{{
             "request":{{
-                "model":"claude-sonnet-4-5",
+                "model":"{model}",
                 "messages":{TURNS},
                 "system":{SYSTEM},
                 "max_tokens":16,
@@ -75,9 +76,12 @@ async fn posted(wire: &str, forwarded: &str) -> Extra {
     serde_json::from_str(&request.body).unwrap()
 }
 
+#[rstest]
+#[case::catalog(MODEL)]
+#[case::family_fallback("claude-sonnet-4-7")]
 #[tokio::test]
-async fn wire_enables_system_and_last_turn_on_the_provider_request() {
-    let body = posted(ENABLED, "{}").await;
+async fn wire_enables_system_and_last_turn_on_the_provider_request(#[case] model: &str) {
+    let body = posted(model, ENABLED, "{}").await;
     let system: Json = serde_json::from_str(
         r#"[{"type":"text","text":"be brief","cache_control":{"type":"ephemeral","ttl":"1h"}}]"#,
     )
@@ -88,6 +92,7 @@ async fn wire_enables_system_and_last_turn_on_the_provider_request() {
             {"role":"assistant","content":[{"type":"text","text":"answer","cache_control":{"type":"ephemeral","ttl":"1h"}}]}
         ]"#,
     ).unwrap();
+    assert_eq!(body.get("model"), Some(&Json::Text(model.to_owned())));
     assert_eq!(body.get("system"), Some(&system));
     assert_eq!(body.get("messages"), Some(&turns));
     assert!(!body.contains_key("prompt_caching"));
@@ -96,7 +101,7 @@ async fn wire_enables_system_and_last_turn_on_the_provider_request() {
 #[tokio::test]
 async fn forwarded_point_marks_only_the_user_on_the_provider_request() {
     let forwarded = r#"{"cache_control_injection_points":[{"location":"message","role":"user"}]}"#;
-    let body = posted(DISABLED, forwarded).await;
+    let body = posted(MODEL, DISABLED, forwarded).await;
     let turns: Json = serde_json::from_str(
         r#"[
             {"role":"user","content":[{"type":"text","text":"question","cache_control":{"type":"ephemeral"}}]},
@@ -114,7 +119,7 @@ async fn forwarded_point_marks_only_the_user_on_the_provider_request() {
 #[tokio::test]
 async fn unmatched_configured_point_does_not_trigger_a_second_pass() {
     let forwarded = r#"{"cache_control_injection_points":[{"location":"message","index":2}]}"#;
-    let body = posted(ENABLED, forwarded).await;
+    let body = posted(MODEL, ENABLED, forwarded).await;
     assert_eq!(
         body.get("messages"),
         Some(&serde_json::from_str::<Json>(TURNS).unwrap())

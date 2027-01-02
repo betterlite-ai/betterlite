@@ -6,6 +6,9 @@ use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError,
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook, CacheControlOutcome, CacheControlRequest,
 };
+use betterlite_core::api::messages_reasoning_route::seams::{
+    ProviderLookup, ProviderResolution as _,
+};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::{
     CapabilityPredicates as _, CapabilityRequest, NamedCapability,
@@ -40,22 +43,39 @@ struct Provider {
     litellm_provider: String,
 }
 
+impl CallFacts<'_> {
+    // Resolve bare aliases before family rules, keeping an explicit provider prefix authoritative.
+    fn catalog_name<'name>(&'name self, model: &'name str) -> &'name str {
+        if model.contains('/') {
+            return model;
+        }
+        self.host
+            .catalog
+            .lookup
+            .get(model)
+            .map_or(model, AsRef::as_ref)
+    }
+}
+
 impl ModelFacts for CallFacts<'_> {
     fn cache_breakpoint_flag(&self, model: &str) -> Option<bool> {
-        exact_capability(&self.host.source, model, "supports_prompt_cache_breakpoint")
+        let name = self.catalog_name(model);
+        exact_capability(&self.host.source, name, "supports_prompt_cache_breakpoint")
             .ok()
             .flatten()
     }
 
     fn provider(&self, model: &str) -> Option<String> {
-        if let Some((prefix, _name)) = model.split_once('/')
-            && matches!(
-                prefix,
-                "anthropic" | "azure_ai" | "bedrock" | "openai" | "vertex_ai"
-            )
-        {
-            return Some(prefix.to_owned());
+        let lookup = ProviderLookup {
+            model: Some(self.catalog_name(model)),
+            custom_llm_provider: None,
+            api_base: None,
+            api_key: None,
+        };
+        if let Some(target) = self.host.resolve(&lookup) {
+            return Some(target.provider);
         }
+        // A gateway reload can supply raw rows missing from the routing catalog.
         let entry = self.host.map.entries.get(model)?;
         let record: Provider = serde_json::from_str(entry.get()).ok()?;
         Some(record.litellm_provider)
@@ -68,7 +88,7 @@ impl CacheFacts for CallFacts<'_> {
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let mut capabilities = self.host.capabilities(&mut keys, &resolution);
         let request = CapabilityRequest {
-            model,
+            model: self.catalog_name(model),
             custom_llm_provider: Some(provider),
         };
         // Without live metadata or HF reads the lookup finishes on its first poll.
