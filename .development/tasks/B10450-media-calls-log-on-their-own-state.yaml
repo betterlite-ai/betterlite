@@ -103,6 +103,7 @@ description: >-
   `--self-check` first so LiteLLM's own answer fixes the shape.
 scope:
   paths:
+  - "crates/betterlite-server/src/app/inference/router_calls/decisions/executors.rs"
   - crates/betterlite-server/src/app/inference/attempt_logging.rs
   - crates/betterlite-server/src/app/inference/attempt_logging/**
   - crates/betterlite-server/src/api/image_routes.rs
