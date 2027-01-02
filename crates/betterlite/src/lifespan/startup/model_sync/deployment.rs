@@ -12,6 +12,7 @@ use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use jiff::tz::TimeZoneDatabase;
+use tokio_util::task::TaskTracker;
 
 use super::ModelSyncParts;
 use super::leases::SpendLeases;
@@ -36,6 +37,7 @@ use crate::scheduled_job_stagger::identity::{SystemIdentityEnvironment, resolve_
 
 struct Step<'run> {
     assembled: &'run Assembled,
+    tasks: &'run TaskTracker,
     config: &'run Config,
     environment: Env,
     database: Option<&'run DatabaseHandle>,
@@ -49,10 +51,12 @@ pub(in crate::lifespan::startup) async fn complete(
     assembled: &Assembled,
     parts: ModelSyncParts,
     leases: &Arc<SpendLeases>,
+    tasks: &TaskTracker,
 ) -> ModelSync {
     let inputs = &booting.runner.inputs;
     let step = Step {
         assembled,
+        tasks,
         config: &inputs.config,
         environment: assembled.shared.environment.lock().await.clone(),
         database: booting.opened.as_ref().map(|open| &open.handle),
@@ -138,6 +142,7 @@ fn one_deployment_sync(step: &Step<'_>, jobs: &JobSettings) -> (Arc<DeploymentSy
         config_params: step.config_params,
         object_sync: &sync.object_sync,
         router: &shared.router,
+        tasks: step.tasks,
         strategies: &step.assembled.loaded.cache.strategies,
         lookups: &lookups,
         callbacks: &shared.callbacks,

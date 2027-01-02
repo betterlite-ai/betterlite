@@ -13,6 +13,7 @@ pub mod encoder;
 pub mod error;
 pub(crate) mod executors;
 pub(crate) mod image_executors;
+pub mod jev_log;
 mod ocr_executor;
 mod ports;
 pub(crate) mod realtime_executors;

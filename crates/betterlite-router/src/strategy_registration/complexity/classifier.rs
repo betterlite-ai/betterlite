@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_config::sections::capability_forecast as capability_section;
 
 use super::ComplexityDeclaration;
+use super::gateway::{GatewayClassifiers, GatewayInputs, SolverClassifier};
 use crate::capability_classifier::service::CapabilityService;
 use crate::capability_classifier::settings::{
     Settings as CapabilitySettings, SettingsInputs as CapabilityInputs,
@@ -15,6 +16,7 @@ use crate::classifier_context::settings::ContextSettings;
 use crate::complexity_config::Resolved;
 use crate::complexity_scoring::classify::Scorer;
 use crate::complexity_scoring::config::Config as ScoringConfig;
+use crate::jev_classifier::service::JevClassifierService;
 use crate::llm_classifier::service::ClassifierService;
 use crate::llm_classifier::settings::{Settings, SettingsInputs};
 use crate::semantic_router::service::RouteEmbedder;
@@ -30,6 +32,8 @@ pub enum Classifier {
     Predictor(Box<TierArtifactPredictor>),
     Llm(Box<ClassifierService>),
     Capability(Box<CapabilityService>),
+    LlmV2(Box<SolverClassifier>),
+    Jev(Box<JevClassifierService>),
 }
 
 // the classifier prompt, format and circuit __init__ prepares; no classifier call happens here
@@ -58,9 +62,9 @@ where
         ClassifierKind::Capability => capability_service(ports, declared, resolved, capability)
             .map(Box::new)
             .map(Classifier::Capability),
-        // llm_v2 and jev build their own clients, which B10489 adds here
         ClassifierKind::LlmV2 | ClassifierKind::Jev => {
-            Err(RegistrationError::ClassifierUnavailable { kind })
+            let inputs = gateway_inputs(ports, declared, resolved, &scoring);
+            gateway_classifier(ports.gateway.as_ref(), inputs, kind)
         }
         ClassifierKind::HeuristicV2 => {
             let config = declared
@@ -79,11 +83,69 @@ where
     Ok((built, scoring))
 }
 
+// what the gateway's llm_v2 and jev builders read from this router's registration
+fn gateway_inputs<'input, E>(
+    ports: &Ports<E>,
+    declared: &'input ComplexityDeclaration,
+    resolved: &'input Resolved,
+    scoring: &ScoringConfig,
+) -> GatewayInputs<'input>
+where
+    E: RouteEmbedder + 'static,
+{
+    GatewayInputs {
+        declared,
+        llm: llm_inputs(declared, resolved, scoring),
+        resolved,
+        scoring: scoring.clone(),
+        clock: Arc::clone(&ports.clock),
+    }
+}
+
+// the gateway builds the llm_v2 and jev clients, and a registration without one refuses both kinds
+fn gateway_classifier(
+    gateway: Option<&Arc<dyn GatewayClassifiers>>,
+    inputs: GatewayInputs<'_>,
+    kind: ClassifierKind,
+) -> Result<Classifier, RegistrationError> {
+    let Some(builder) = gateway else {
+        return Err(RegistrationError::ClassifierUnavailable { kind });
+    };
+    if kind == ClassifierKind::Jev {
+        return Ok(Classifier::Jev(Box::new(builder.jev(inputs)?)));
+    }
+    Ok(Classifier::LlmV2(Box::new(builder.llm_v2(inputs)?)))
+}
+
+// the inputs the llm classifiers' settings resolve from, shared by llm, llm_v2 and the hybrids
+fn llm_inputs<'input>(
+    declared: &'input ComplexityDeclaration,
+    resolved: &'input Resolved,
+    scoring: &ScoringConfig,
+) -> SettingsInputs<'input> {
+    SettingsInputs {
+        classifier: &declared.classifier,
+        tiers: &resolved.tiers,
+        boundaries: scoring.tier_boundaries,
+        heuristic_first_max_tier: resolved.heuristic_first_max_tier.as_deref(),
+        hybrid_boundary_margin: resolved.hybrid_boundary_margin,
+        classification_prompt: resolved.classification_prompt.as_deref(),
+        classification_examples: resolved.classification_examples.as_deref(),
+        context: ContextSettings::from_config(&declared.context),
+        model_declares_vision_support: declared.classifier_vision,
+    }
+}
+
 fn validate_model(
     kind: ClassifierKind,
     declared: &ComplexityDeclaration,
     resolved: &Resolved,
 ) -> Result<(), RegistrationError> {
+    if kind != ClassifierKind::LlmV2 && declared.two_solver.is_some() {
+        return Err(RegistrationError::TwoSolver(
+            TwoSolverError::ConfigWithoutType,
+        ));
+    }
     if !kind.uses_llm() {
         return Ok(());
     }
@@ -117,17 +179,7 @@ where
         .classifier
         .as_ref()
         .ok_or(RegistrationError::ClassifierUnavailable { kind })?;
-    let settings = Settings::resolve(&SettingsInputs {
-        classifier: &declared.classifier,
-        tiers: &resolved.tiers,
-        boundaries: scoring.tier_boundaries,
-        heuristic_first_max_tier: resolved.heuristic_first_max_tier.as_deref(),
-        hybrid_boundary_margin: resolved.hybrid_boundary_margin,
-        classification_prompt: resolved.classification_prompt.as_deref(),
-        classification_examples: resolved.classification_examples.as_deref(),
-        context: ContextSettings::from_config(&declared.context),
-        model_declares_vision_support: declared.classifier_vision,
-    })?;
+    let settings = Settings::resolve(&llm_inputs(declared, resolved, &scoring))?;
     Ok(ClassifierService::new(
         settings,
         Scorer::new(scoring)?,

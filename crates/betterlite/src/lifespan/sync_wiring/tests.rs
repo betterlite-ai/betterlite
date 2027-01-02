@@ -308,6 +308,7 @@ impl SpendLockManager for Idle {
 
 struct Base {
     directory: TempDir,
+    tasks: TaskTracker,
     values: SyncValues,
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
@@ -350,6 +351,7 @@ impl World {
             object_sync: &self.object_sync,
             router: &self.registries.router,
             strategies: &self.registries.strategies,
+            tasks: &self.base.tasks,
             lookups: &self.base.lookups,
             callbacks: &self.registries.callbacks,
             credentials: &self.registries.credentials,
@@ -428,6 +430,7 @@ fn base() -> Base {
     let environment = BTreeMap::from([(ENV_NAME.to_owned(), IDENTITY.to_owned())]);
     Base {
         directory,
+        tasks: TaskTracker::new(),
         values: sync_values(&general, param_cache, clock).unwrap(),
         environment: Arc::new(AsyncMutex::new(environment)),
         secrets: SecretLookup::environment_only(),
@@ -611,7 +614,7 @@ fn job_parts(world: &World) -> JobParts {
         additional_caches: Vec::new(),
         byok_credentials: Arc::clone(&world.registries.mcp.byok_credentials),
         logging: Arc::clone(&world.base.logging),
-        tasks: TaskTracker::new(),
+        tasks: world.base.tasks.clone(),
         clock: Arc::new(JobSystemClock),
         defaults: JobDefaults {
             coalesce: true,

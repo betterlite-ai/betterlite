@@ -5,6 +5,7 @@ use std::sync::Weak;
 
 use async_trait::async_trait;
 use betterlite_router_ports::classifier_ports::ClassifierRouter;
+use betterlite_router_ports::classifier_ports::jev::DecisionsRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericOutcome;
@@ -27,6 +28,18 @@ impl SlotClassifierRouter {
             |state| router_calls(&state).map_err(ClassifierRouterError::Calls),
         )
     }
+
+    // the call type table owns the deployment pick, and the request's num_retries and disable_fallbacks
+    async fn table_call(
+        &self,
+        call_type: &str,
+        request: RequestMap,
+    ) -> Result<GenericOutcome, GenericError> {
+        let calls = self
+            .calls()
+            .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
+        calls.call_types.call(call_type, request).await
+    }
 }
 
 #[async_trait]
@@ -40,9 +53,13 @@ impl ClassifierRouter for SlotClassifierRouter {
     }
 
     async fn aresponses(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        let calls = self
-            .calls()
-            .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-        calls.call_types.call("aresponses", request).await
+        self.table_call("aresponses", request).await
+    }
+}
+
+#[async_trait]
+impl DecisionsRouter for SlotClassifierRouter {
+    async fn adecisions(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.table_call("adecisions", request).await
     }
 }

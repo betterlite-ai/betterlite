@@ -31,6 +31,8 @@ pub struct JevLogRecord {
     pub url_route: String,
     pub custom_llm_provider: &'static str,
     pub response_model: Option<String>,
+    // the parsed JSON object the typesafe normalizer reads the usage and model from
+    pub response_body: IndexMap<String, Json>,
     pub status: u16,
     pub started_at: SystemTime,
     pub finished_at: SystemTime,
@@ -64,8 +66,9 @@ impl JevLogRecord {
         started_at: SystemTime,
         finished_at: SystemTime,
     ) -> Result<Self, JevLogError> {
-        let body: Json = serde_json::from_slice(&reply.body).map_err(|_error| JevLogError::Body)?;
-        let Json::Object(fields) = &body else {
+        let Json::Object(fields) =
+            serde_json::from_slice::<Json>(&reply.body).map_err(|_error| JevLogError::Body)?
+        else {
             return Err(JevLogError::Body);
         };
         if !usage_is_valid(fields.get("usage")) {
@@ -86,7 +89,8 @@ impl JevLogRecord {
             request_body_model: request.model.clone(),
             url_route: reply.url.clone(),
             custom_llm_provider: "typesafe",
-            response_model: response_model(fields),
+            response_model: response_model(&fields),
+            response_body: fields,
             status: reply.status,
             started_at,
             finished_at,

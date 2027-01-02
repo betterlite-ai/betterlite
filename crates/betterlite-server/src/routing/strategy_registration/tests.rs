@@ -29,7 +29,9 @@ use crate::state::ServerState;
 
 mod catalog_retries;
 mod classifier_registration;
+mod jev_registration;
 mod live_strategies;
+mod llm_v2_registration;
 
 #[tokio::test]
 async fn catalog_start_includes_db() {

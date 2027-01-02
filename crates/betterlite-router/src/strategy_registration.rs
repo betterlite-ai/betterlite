@@ -17,6 +17,7 @@ use crate::llm_classifier::call::ClassifierCompletion;
 use crate::routing_plugins::TierPlugins;
 use crate::semantic_router::service::RouteEmbedder;
 
+use self::complexity::gateway::GatewayClassifiers;
 use self::construct::{adaptive, quality, semantic};
 use self::declarations::{CatalogFacts, Marker, MarkerDeployment};
 use self::error::RegistrationError;
@@ -30,6 +31,8 @@ where
     pub embedder: Arc<E>,
     pub classifier: Option<Arc<dyn ClassifierCompletion>>,
     pub capability: Option<Arc<dyn CapabilityCompletion>>,
+    // the llm_v2 and jev classifiers the gateway builds; without it those two kinds are refused
+    pub gateway: Option<Arc<dyn GatewayClassifiers>>,
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub sampler: fn() -> QualitySampler,
     pub plugins: BTreeMap<StrategyKey, TierPlugins>,

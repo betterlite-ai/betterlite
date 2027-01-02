@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_pyhost::blocking_work::WorkTracker;
-use betterlite_pyhost::call_error::PythonError;
-use betterlite_pyhost::callable_handle::CallableHandle;
+use betterlite_pyhost::call_error::{CallError, PythonError};
+use betterlite_pyhost::callable_handle::CallDeadline;
 use betterlite_pyhost::host::PythonHost;
+use betterlite_pyhost::json_values::JsonValue;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager, CustomSecretOperation,
 };
@@ -91,7 +92,7 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
             .ok_or(PythonManagerRuntimeError::ClassNotLoaded)?;
         let (object, name) = self.run(|py| instantiate_manager(py, class))?;
         Ok(PythonSecretManager {
-            object,
+            object: Arc::new(object),
             name,
             host: self.host.clone(),
             tracker: Arc::clone(&self.tracker),
@@ -101,7 +102,7 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
 }
 
 pub struct PythonSecretManager {
-    pub object: Py<PyAny>,
+    pub object: Arc<Py<PyAny>>,
     pub name: String,
     pub host: PythonHost,
     pub tracker: Arc<WorkTracker>,
@@ -119,26 +120,7 @@ impl CustomSecretManager for PythonSecretManager {
         optional_params: Option<&'borrowed CustomParams>,
     ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
         let params = optional_params_json(optional_params);
-        let prepared = self.host.attach(|py| {
-            prepare_async_call(py, &self.object, secret_name, &params)
-                .map_err(|error| operation_failure(py, CustomSecretOperation::AsyncRead, &error))
-        });
-        Box::pin(async move {
-            let (method, keywords) = prepared?;
-            let handle = CallableHandle::new(&self.host, method)
-                .map_err(|error| call_error(CustomSecretOperation::AsyncRead, error))?;
-            let returned = handle
-                .call_raw(
-                    &self.host,
-                    &self.tracker,
-                    self.deadline,
-                    Vec::new(),
-                    keywords,
-                )
-                .await
-                .map_err(|error| call_error(CustomSecretOperation::AsyncRead, error))?;
-            self.host.attach(|py| decode_async_answer(py, &returned))
-        })
+        Box::pin(self.read(secret_name, params, CallDeadline::from_now(self.deadline)))
     }
 
     fn sync_read_secret(
@@ -152,6 +134,42 @@ impl CustomSecretManager for PythonSecretManager {
                 operation_failure(py, CustomSecretOperation::ReadSynchronously, &error)
             })
         })
+    }
+}
+
+impl PythonSecretManager {
+    async fn read(
+        &self,
+        secret_name: &str,
+        params: JsonValue,
+        deadline: CallDeadline,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        let object = Arc::clone(&self.object);
+        let name = secret_name.to_owned();
+        let operation = CustomSecretOperation::AsyncRead;
+        let failure = |error| call_error(operation, error);
+        let worker_error = |error| failure(CallError::Work(error));
+        let remaining = deadline.remaining().map_err(failure)?;
+        let prepared = self
+            .tracker
+            .run(&self.host, remaining, move |py| {
+                prepare_async_call(py, &object, &name, &params)
+                    .map_err(|error| operation_failure(py, operation, &error))
+            })
+            .await
+            .map_err(worker_error)??;
+        let returned = prepared
+            .invoke(&self.host, &self.tracker, deadline)
+            .await
+            .map_err(failure)?;
+        self.tracker
+            .run(
+                &self.host,
+                deadline.remaining().map_err(failure)?,
+                move |py| decode_async_answer(py, &returned),
+            )
+            .await
+            .map_err(worker_error)?
     }
 }
 
