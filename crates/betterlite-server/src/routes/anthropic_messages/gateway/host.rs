@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_config::sections::prompt_cache_accounting::Settings as CacheSettings;
@@ -12,7 +11,6 @@ use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as VertexEmbeddingSettings;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
-use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, pin};
@@ -25,16 +23,8 @@ use betterlite_logging::logging_state::types::{
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::model_capability_predicates::CapabilityEnvironment;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::MetadataEnvironment;
-use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{CapabilityCatalogs, LiveCostMap};
@@ -191,42 +181,6 @@ pub(super) fn build(
         aws: Arc::new(state.shared.aws_credentials.clone()),
         subscription: Arc::clone(&state.subscription_runtime),
     })
-}
-
-pub(super) fn resolution(host: &AnthropicMessagesHost) -> ResolutionContext<'_> {
-    ResolutionContext {
-        catalog: &host.catalog,
-        known_model_names: &host.known_model_names,
-        custom_providers: &host.custom_providers,
-        environment: &host.environment,
-        registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
-        globals: host.credentials.clone(),
-    }
-}
-pub(super) fn capabilities<'stack>(
-    host: &'stack AnthropicMessagesHost,
-    keys: &'stack mut ModelCostKeys,
-    resolution: &'stack ResolutionContext<'stack>,
-) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
-    CapabilityEnvironment {
-        metadata: MetadataEnvironment {
-            model_cost: &host.map.entries,
-            vertex: &host.map.vertex,
-            generalizations: &host.catalog.generalizations,
-            resolution,
-            normalizers: NameNormalizers {
-                bedrock_base_model: get_bedrock_base_model,
-                bedrock_routing_prefix: strip_bedrock_routing_prefix,
-                mantle_region_split: split_region_prefix,
-            },
-        },
-        keys,
-        dynamic: &NoDynamicMetadata,
-        hf: &host.hf,
-        provider_catalog: &host.provider_catalog,
-        provider_generation: 0_u64,
-    }
 }
 
 pub(super) fn logging_state(
