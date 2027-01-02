@@ -1,0 +1,13 @@
+task: B10722
+deviations:
+  - what: >-
+      Python anthropic_messages and Router Messages calls run the cache hook once
+      in the handler. LiteLLM's async wrapper also runs it before dispatch. When
+      configured message points place no mark and global prompt caching is on,
+      LiteLLM's second pass can add default system and last-turn breakpoints.
+      Betterlite leaves the request unmarked.
+    why: >-
+      A single pass honors explicit points even when none match. It follows
+      LiteLLM's sync handler and applies defaults only in the absence of configured points.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L271-L277
+kept_bugs: []

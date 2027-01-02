@@ -55,7 +55,7 @@ pub struct AnthropicMessagesHost {
 impl AnthropicMessagesHost {
     // The capability stack B1134's request transform asks its questions through.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn capabilities<'stack>(
+    pub fn capabilities<'stack>(
         &'stack self,
         keys: &'stack mut ModelCostKeys,
         resolution: &'stack ResolutionContext<'stack>,
@@ -82,7 +82,8 @@ impl AnthropicMessagesHost {
 
     // The resolver's borrowed inputs, rebuilt for every call.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn resolution(&self) -> ResolutionContext<'_> {
+    #[must_use]
+    pub fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
             known_model_names: &self.known_model_names,

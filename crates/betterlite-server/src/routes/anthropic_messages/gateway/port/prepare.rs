@@ -23,7 +23,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::send::{
     MessagesTarget, PreparedTarget, TargetCall,
 };
 
-use super::super::host::{GatewayHost, capabilities, resolution};
+use super::super::host::GatewayHost;
 use super::super::live_keys;
 use super::super::optional_params::drop_host_params;
 use super::{Call, PortError, host_failure, prompt_request};
@@ -41,8 +41,8 @@ pub(super) async fn request(
 ) -> Result<OutboundRequest, PortError> {
     let provider = &host.anthropic;
     let mut keys = ModelCostKeys::default();
-    let resolver = resolution(provider);
-    let mut environment = capabilities(provider, &mut keys, &resolver);
+    let resolver = provider.resolution();
+    let mut environment = provider.capabilities(&mut keys, &resolver);
     let catalogs = CatalogSources {
         patterns: &provider.patterns,
         runtime: &provider.source,

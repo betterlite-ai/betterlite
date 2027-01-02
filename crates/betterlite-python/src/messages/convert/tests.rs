@@ -166,3 +166,21 @@ fn error_payload_names_the_class_under_type() {
         r#"{"type":"AuthenticationError","message":"no","status_code":401,"llm_provider":"anthropic","model":"claude-sonnet-4-5","headers":{}}"#
     );
 }
+
+#[test]
+fn request_session_wire_reads_prompt_caching() {
+    let wire: SessionWire =
+        serde_json::from_str(r#"{"prompt_caching":{"enabled":true,"ttl":"1h"}}"#).unwrap();
+    let caching = wire.prompt_caching.unwrap();
+    assert!(caching.enabled);
+    assert_eq!(caching.ttl.as_deref(), Some("1h"));
+}
+
+#[test]
+fn request_session_wire_refuses_unknown_prompt_caching_fields() {
+    let error =
+        serde_json::from_str::<SessionWire>(r#"{"prompt_caching":{"enabled":true,"ttll":"1h"}}"#)
+            .err()
+            .unwrap();
+    assert!(error.to_string().contains("ttll"));
+}

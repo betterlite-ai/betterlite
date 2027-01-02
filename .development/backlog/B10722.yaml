@@ -1,13 +1,13 @@
 id: B10722
 milestone: R2 bug fixes
 title: The Python Anthropic Messages session injects cache_control through the gateway's adapter, moved to betterlite-provider
-status: todo
+status: done
 depends_on: []
 file: tasks/B10722-python-messages-cache-control.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 5168

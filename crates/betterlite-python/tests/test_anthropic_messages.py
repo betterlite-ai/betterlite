@@ -1,7 +1,9 @@
 import asyncio
+import importlib
 import inspect
-from collections.abc import Coroutine, Mapping
-from typing import Final, Protocol, TypeAlias, TypedDict
+from collections.abc import Coroutine, Mapping, Sequence
+from types import ModuleType
+from typing import Final, Literal, Protocol, TypeAlias, TypedDict
 
 import pytest
 from messages_server import (
@@ -34,8 +36,9 @@ from messages_server import (
     Answer as ReferenceAnswer,
 )
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import override
+from typing_extensions import Unpack, override
 
+import betterlite
 from betterlite._completion import arguments
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._endpoints.proxy import ProxyAuthProvider
@@ -45,6 +48,7 @@ from betterlite._native import NativeMessagesError
 from betterlite.anthropic_interface.messages import acreate, create
 from betterlite.exceptions import AuthenticationError, Timeout
 from betterlite.messages import anthropic_messages, anthropic_messages_handler
+from betterlite.types.integrations.anthropic_cache_control_hook import CacheControlInjectionPoint
 
 PROXY_HEADER: Final = "x-proxy-auth"
 PROXY_VALUE: Final = "yes"
@@ -66,9 +70,13 @@ SIXTH: Final = 5
 MAX_TOKENS: Final = 2048
 TIMEOUT_SECONDS: Final = 30
 CONTAINER: Final[dict[str, JsonValue]] = {"skills": []}
+USER_POINTS: Final[list[JsonValue]] = [{"location": "message", "role": "user"}]
+LITELLM: ModuleType = importlib.import_module("litellm")
+BETTERLITE: ModuleType = betterlite
 
 Answer: TypeAlias = dict[str, JsonValue] | MessagesStream
 OwnAnswer: TypeAlias = Answer | Coroutine[None, None, Answer]
+CacheEntry: TypeAlias = Literal["create", "acreate"]
 
 
 class CommonCall(TypedDict):
@@ -77,6 +85,11 @@ class CommonCall(TypedDict):
     max_tokens: int
     api_base: str
     api_key: str
+
+
+class CacheOptions(TypedDict, total=False):
+    cache_control_injection_points: Sequence[CacheControlInjectionPoint | JsonValue]
+    enable_prompt_caching: bool
 
 
 class ErrorPayload(TypedDict):
@@ -304,6 +317,178 @@ def test_acreate_matches_litellm() -> None:
         bodies = [call["body"] for call in server.calls]
     assert ours == reference == RESPONSE
     assert bodies[FIRST] == bodies[SECOND]
+
+
+def cache_globals(
+    monkeypatch: pytest.MonkeyPatch, *, enabled: bool, ttl: str | None = None
+) -> None:
+    for module in (BETTERLITE, LITELLM):
+        # ast-grep-ignore: no-string-mocking
+        monkeypatch.setattr(module, "enable_anthropic_prompt_caching", enabled)
+        # ast-grep-ignore: no-string-mocking
+        monkeypatch.setattr(module, "anthropic_prompt_caching_ttl", ttl)
+
+
+async def matched_body(
+    server: MessagesServer, answer: OwnAnswer, **options: JsonValue
+) -> dict[str, JsonValue]:
+    call = reference_call(server.url)
+    call["system"] = SYSTEM_BLOCKS
+    call.update(options)
+    reference = reference_dict(await LITELLM_ASYNC.acreate(**call))
+    ours, theirs = server.calls
+    assert own_dict(answer) == reference == RESPONSE
+    assert ours["body"] == theirs["body"]
+    return ours["body"]
+
+
+def cache_body(
+    model: str = MODEL, *, entry: CacheEntry = "create", **options: Unpack[CacheOptions]
+) -> dict[str, JsonValue]:
+    with MessagesServer() as server:
+        call = common_call(server.url)
+        call["model"] = model
+        if entry == "create":
+            ours = create(**call, system=SYSTEM_BLOCKS, **options)
+        else:
+            ours = asyncio.run(acreate(**call, system=SYSTEM_BLOCKS, **options))
+        reference = FORWARDED.validate_python(options)
+        return asyncio.run(matched_body(server, ours, model=model, **reference))
+
+
+def assert_cached_turn(body: dict[str, JsonValue], control: dict[str, JsonValue]) -> None:
+    block: dict[str, JsonValue] = {"type": "text", "text": "Hi", "cache_control": control}
+    assert body["messages"] == [{"role": "user", "content": [block]}]
+    assert "cache_control_injection_points" not in body
+    assert "enable_prompt_caching" not in body
+
+
+def assert_default_marks(body: dict[str, JsonValue], control: dict[str, JsonValue]) -> None:
+    assert_cached_turn(body, control)
+    assert body["system"] == [{"type": "text", "text": "be brief", "cache_control": control}]
+
+
+def test_cache_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    body = cache_body(cache_control_injection_points=USER_POINTS)
+    assert_cached_turn(body, {"type": "ephemeral"})
+    assert body["system"] == SYSTEM_BLOCKS
+
+
+@pytest.mark.parametrize("entry", ["create", "acreate"])
+def test_cache_typed_points(monkeypatch: pytest.MonkeyPatch, entry: CacheEntry) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    points: list[CacheControlInjectionPoint] = [{
+        "location": "message",
+        "role": "user",
+        "index": None,
+        "control": {"type": "ephemeral", "ttl": "1h"},
+    }]
+    body = cache_body(entry=entry, cache_control_injection_points=points)
+    assert_cached_turn(body, {"type": "ephemeral", "ttl": "1h"})
+    assert body["system"] == SYSTEM_BLOCKS
+
+
+def test_cache_inline_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    with MessagesServer() as server:
+        call = common_call(server.url)
+        # Both literals need their type context from the public function signature.
+        sync = create(
+            **call,
+            system=SYSTEM_BLOCKS,
+            cache_control_injection_points=[{
+                "location": "message", "role": "user", "index": None,
+                "control": {"type": "ephemeral", "ttl": "1h"},
+            }],
+        )
+        pending = acreate(
+            **call,
+            system=SYSTEM_BLOCKS,
+            cache_control_injection_points=[{
+                "location": "message", "role": "user", "index": None,
+                "control": {"type": "ephemeral", "ttl": "1h"},
+            }],
+        )
+        assert own_dict(sync) == own_dict(asyncio.run(pending)) == RESPONSE
+        first, second = server.calls
+    assert first["body"] == second["body"]
+    assert_cached_turn(first["body"], {"type": "ephemeral", "ttl": "1h"})
+    assert first["body"]["system"] == SYSTEM_BLOCKS
+
+
+def test_cache_global(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=True)
+    body = cache_body()
+    assert_default_marks(body, {"type": "ephemeral"})
+
+
+def test_cache_unmapped_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=True)
+    model = "claude-sonnet-4-7"
+    body = cache_body(model)
+    assert body["model"] == model
+    assert_default_marks(body, {"type": "ephemeral"})
+
+
+@pytest.mark.parametrize("ttl", ["1h", "5m"])
+def test_cache_ttl(monkeypatch: pytest.MonkeyPatch, ttl: str) -> None:
+    cache_globals(monkeypatch, enabled=True, ttl=ttl)
+    body = cache_body()
+    assert_default_marks(body, {"type": "ephemeral", "ttl": ttl})
+
+
+def test_cache_request_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    body = cache_body(enable_prompt_caching=True)
+    assert_default_marks(body, {"type": "ephemeral"})
+
+
+def test_cache_acreate_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    body = cache_body(entry="acreate", enable_prompt_caching=True)
+    assert_default_marks(body, {"type": "ephemeral"})
+
+
+async def async_user_point(server: MessagesServer) -> dict[str, JsonValue]:
+    ours = await anthropic_messages(
+        **common_call(server.url),
+        system=SYSTEM_BLOCKS,
+        cache_control_injection_points=USER_POINTS,
+    )
+    return await matched_body(server, ours, cache_control_injection_points=USER_POINTS)
+
+
+def test_cache_async_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    with MessagesServer() as server:
+        body = asyncio.run(async_user_point(server))
+    assert_cached_turn(body, {"type": "ephemeral"})
+    assert body["system"] == SYSTEM_BLOCKS
+
+
+def test_cache_acreate_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    body = cache_body(
+        entry="acreate", cache_control_injection_points=USER_POINTS, enable_prompt_caching=True
+    )
+    assert_cached_turn(body, {"type": "ephemeral"})
+    assert body["system"] == SYSTEM_BLOCKS
+
+
+def test_cache_async_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=True, ttl="1h")
+    body = cache_body(entry="acreate")
+    assert_default_marks(body, {"type": "ephemeral", "ttl": "1h"})
+
+
+def test_cache_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    monkeypatch.setenv("LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING", "true")
+    body = cache_body()
+    assert body["messages"] == MESSAGES
+    assert body["system"] == SYSTEM_BLOCKS
+    assert "cache_control" not in body
 
 
 def test_flag_returns_coroutine() -> None:

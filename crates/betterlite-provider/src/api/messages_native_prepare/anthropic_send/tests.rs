@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod cache_injection;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;

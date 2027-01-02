@@ -907,7 +907,6 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
         .as_ref()
         .expect("the host builds from an empty config")
         .current();
-    assert_eq!(host.cache.environment, environment);
     assert_eq!(host.anthropic.environment, environment);
     assert!(Arc::ptr_eq(
         &host.secrets.lookup,

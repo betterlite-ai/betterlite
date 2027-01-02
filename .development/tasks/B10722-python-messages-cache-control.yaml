@@ -49,6 +49,8 @@ description: >-
   - The gateway tests under routes::anthropic_messages::gateway, cache_tests and gateway_cache_follows_a_swapped_cost_map included, keep passing with only the L910 assertion gone.
 scope:
   paths:
+  - "crates/betterlite-python/python/betterlite/_messages/create.py"
+  - "crates/betterlite-server/src/routes/anthropic_messages/gateway/port/prepare.rs"
   - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send.rs
   - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/cache.rs
   - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/host.rs

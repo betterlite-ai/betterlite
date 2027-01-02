@@ -184,7 +184,7 @@ impl SupportedParameterSource for GatewayParameters<'_> {
             ModelFamily::Unknown => OpenAiConfigTag::UnknownModel,
         };
         let capabilities = BTreeSet::new();
-        let resolution = super::host::resolution(&self.host.anthropic);
+        let resolution = self.host.anthropic.resolution();
         let source = ProviderParameterSource {
             resolution: &resolution,
             call_type: CallType::ChatCompletion,
