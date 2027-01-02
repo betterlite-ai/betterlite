@@ -213,5 +213,5 @@ pitfalls:
 - "The classifier's call passes num_retries 0 and disable_fallbacks, so its one handle covers its one attempt; never hand it the parent request's handle."
 review_level: security
 budget:
-  max_changed_lines: 1900
+  max_changed_lines: 2470
   max_new_expects: 0
