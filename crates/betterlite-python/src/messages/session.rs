@@ -13,7 +13,9 @@ use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
-use betterlite_core::api::messages_native_call::seams::{McpExpansion, MessagesNativeCallSeams};
+use betterlite_core::api::messages_native_call::seams::{
+    McpExpansion, MessagesNativeCallSeams, NativeMessagesPort,
+};
 use betterlite_core::api::messages_reasoning_route::seams::{
     BridgeOutcome, BridgePolicy, BridgeRequest,
 };
@@ -53,15 +55,15 @@ pub(crate) struct MessagesCore {
     pub(crate) use_bearer_for_custom_base: bool,
     // the key the session settings name, lent to a call whose payload carries none
     api_key: Option<SecretString>,
-    prompt_caching: Settings,
+    pub(crate) prompt_caching: Settings,
 }
 
-fn cache_settings(
+pub(crate) fn cache_settings(
     wire: Option<&PromptCaching>,
     environment: &BTreeMap<String, String>,
 ) -> Result<Settings, SessionError> {
     wire.map_or_else(
-        // Router sessions have no Python module settings, so they use the same defaults as the gateway.
+        // A session built without Python settings starts from the gateway's environment defaults.
         || {
             Raw::default()
                 .convert(environment)
@@ -135,17 +137,25 @@ impl MessagesCore {
             provider: Some(ANTHROPIC),
             redactor: &self.host.redactor,
         };
-        match self.dispatch_native(&input).await {
+        match self
+            .dispatch_native(&input, self.prompt_caching, self)
+            .await
+        {
             Ok(outcome) => answer_of(outcome),
             Err(failure) => Err(context.dispatch(&failure)),
         }
     }
 
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) async fn dispatch_native(
+    pub(crate) async fn dispatch_native<Port>(
         &self,
         input: &MessagesDispatchInput,
-    ) -> Result<MessagesNativeCallResult, MessagesDispatchError> {
+        caching: Settings,
+        port: &Port,
+    ) -> Result<MessagesNativeCallResult, MessagesDispatchError>
+    where
+        Port: NativeMessagesPort<()>,
+    {
         let catalogs = CatalogSources {
             patterns: &self.host.patterns,
             runtime: &self.host.source,
@@ -155,7 +165,7 @@ impl MessagesCore {
         let cache = CacheInjection {
             host: &self.host,
             keys: &keys,
-            settings: self.prompt_caching,
+            settings: caching,
         };
         let seams = MessagesNativeCallSeams {
             selector: self,
@@ -166,7 +176,7 @@ impl MessagesCore {
             catalogs: &catalogs,
         };
         MessagesPublicDispatch { native: &seams }
-            .dispatch(input, self)
+            .dispatch(input, port)
             .await
             .map(|dispatched| dispatched.outcome)
     }

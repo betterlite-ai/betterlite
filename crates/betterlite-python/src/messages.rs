@@ -1,4 +1,4 @@
-mod convert;
+pub(crate) mod convert;
 pub(crate) mod error;
 mod native;
 mod port;

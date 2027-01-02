@@ -30,11 +30,10 @@ ResultOrCoroutine: TypeAlias = Result | Coroutine[None, None, Result]
 
 # the litellm_settings B1134 reads at call time, from the module attributes betterlite keeps
 def call_settings() -> dict[str, JsonValue]:
-    settings = read_settings(("max_tokens", "drop_params"))
     auto_summary = betterlite.reasoning_auto_summary or env_bool("LITELLM_REASONING_AUTO_SUMMARY")
     behavior: dict[str, JsonValue] = {
         "reasoning_auto_summary": JSON.validate_python(auto_summary),
-        "drop_params": JSON.validate_python(settings["drop_params"]),
+        "drop_params": JSON.validate_python(betterlite.drop_params),
     }
     configured: dict[str, JsonValue] = {
         "use_chat_completions_url_for_anthropic_messages": JSON.validate_python(
@@ -42,7 +41,7 @@ def call_settings() -> dict[str, JsonValue]:
         ),
         "behavior": behavior,
     }
-    match settings["max_tokens"]:
+    match JSON.validate_python(betterlite.max_tokens):
         case bool() | float() | str() | list() | dict() | None:
             pass
         case int() as default_max_tokens:
@@ -50,13 +49,25 @@ def call_settings() -> dict[str, JsonValue]:
     return configured
 
 
-def session_settings(api_key: str | None) -> str:
-    key: JsonValue = api_key if api_key is not None else read_settings(("api_key",))["api_key"]
-    caching: dict[str, JsonValue] = {
+def prompt_caching() -> dict[str, JsonValue]:
+    return {
         "enabled": JSON.validate_python(betterlite.enable_anthropic_prompt_caching),
         "ttl": JSON.validate_python(betterlite.anthropic_prompt_caching_ttl),
     }
-    settings: dict[str, JsonValue] = {"api_key": key, "prompt_caching": caching}
+
+
+def session_settings(api_key: str | None) -> str:
+    key: JsonValue = api_key if api_key is not None else read_settings(("api_key",))["api_key"]
+    settings: dict[str, JsonValue] = {"api_key": key, "prompt_caching": prompt_caching()}
+    return json.dumps(settings)
+
+
+# The native router calls this function by name on every dispatch.
+def router_settings() -> str:
+    settings: dict[str, JsonValue] = {
+        "settings": call_settings(),
+        "prompt_caching": prompt_caching(),
+    }
     return json.dumps(settings)
 
 
