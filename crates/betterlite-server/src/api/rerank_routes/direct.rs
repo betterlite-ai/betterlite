@@ -89,32 +89,7 @@ impl DirectRerank {
             },
         }
     }
-}
 
-fn identity_tables(state: &ServerState) -> IdentityTables {
-    let config = &state.config;
-    IdentityTables {
-        model_cost: Arc::clone(&state.shared.model_cost),
-        known_model_names: config
-            .model_list
-            .iter()
-            .map(|deployment| deployment.model_name.clone())
-            .collect(),
-        custom_providers: BTreeSet::new(),
-        registry: JSONProviderRegistry::load(),
-        globals: GlobalCredentials::from(config),
-        secrets: state.shared.live_secrets.clone(),
-    }
-}
-
-#[async_trait]
-impl RerankRouter for DirectRerank {
-    async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
-        self.attempt(args, None, None).await
-    }
-}
-
-impl DirectRerank {
     // litellm.arerank's @client builds the call's own object before the cache lookup, which records a hit on it or on the router's handed object
     pub(crate) async fn attempt(
         &self,
@@ -124,10 +99,10 @@ impl DirectRerank {
     ) -> Result<RerankResponse, RerankException> {
         let (model, mut request) = router_request(args.clone());
         request.insert("model".to_owned(), Json::Text(model.clone()));
-        let (mut call, opened_state) = self.opened(&model, &request).await?;
+        let (mut call, opened_state) = served::opened(self, &model, &request).await?;
         let lent = OwnCallLogging::handle(opened_state);
         let log = handed.unwrap_or(&lent);
-        let cached = self.looked_up(cache.as_deref_mut(), log, &mut call).await;
+        let cached = served::looked_up(self, cache.as_deref_mut(), log, &mut call).await;
         let (result, handle) = if let Some(hit) = cached {
             cache = None;
             (hit, lent)
@@ -150,7 +125,7 @@ impl DirectRerank {
                 return Err(exception);
             }
         };
-        self.served(call, handle, &mut response, handed).await?;
+        served::finish(self, call, handle, &mut response, handed).await?;
         store_rerank(cache.as_deref(), &response);
         Ok(response)
     }
@@ -188,6 +163,29 @@ impl DirectRerank {
             redactor,
         };
         arerank(&async_plan, args, logging).await
+    }
+}
+
+fn identity_tables(state: &ServerState) -> IdentityTables {
+    let config = &state.config;
+    IdentityTables {
+        model_cost: Arc::clone(&state.shared.model_cost),
+        known_model_names: config
+            .model_list
+            .iter()
+            .map(|deployment| deployment.model_name.clone())
+            .collect(),
+        custom_providers: BTreeSet::new(),
+        registry: JSONProviderRegistry::load(),
+        globals: GlobalCredentials::from(config),
+        secrets: state.shared.live_secrets.clone(),
+    }
+}
+
+#[async_trait]
+impl RerankRouter for DirectRerank {
+    async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
+        self.attempt(args, None, None).await
     }
 }
 

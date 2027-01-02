@@ -1,12 +1,14 @@
 use std::future::ready;
 
-use betterlite_core::api::speech_call::error::{SpeechException, SpeechFailure};
+use betterlite_core::api::speech_call::error::{SpeechCallError, SpeechException, SpeechFailure};
+use betterlite_core::api::speech_call_plan::SpeechReturn;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::reported_cost_from_headers;
 use betterlite_openai::files::records::BinaryContent;
 use futures_util::{StreamExt as _, stream};
 
+use super::client_failure;
 use crate::api::audio_routes::calls::{AudioFailure, ServedSpeech, generic_failure};
 
 pub(super) fn served(
@@ -39,4 +41,16 @@ pub(super) fn failure(exception: SpeechException) -> AudioFailure {
         Some(status),
         None,
     ))
+}
+
+pub(super) async fn submitted<Pending>(
+    result: Result<SpeechReturn<BinaryContent, Pending>, AudioFailure>,
+) -> Result<BinaryContent, AudioFailure>
+where
+    Pending: Future<Output = Result<BinaryContent, SpeechCallError>> + Send,
+{
+    match result? {
+        SpeechReturn::Finished(audio) => Ok(audio),
+        SpeechReturn::Coroutine(pending) => pending.await.map_err(client_failure),
+    }
 }

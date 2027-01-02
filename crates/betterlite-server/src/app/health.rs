@@ -118,11 +118,8 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), SharedStateError>> {
     if !health.background_health_checks || health.health_check_interval <= 0 {
         return ready(Ok(()));
     }
-    let mut background = state
-        .health
-        .background
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let slot = &state.health.background;
+    let mut background = slot.lock().unwrap_or_else(PoisonError::into_inner);
     if background.is_some() {
         tracing::warn!(
             "background_health_check_loop_overlap_detected existing_loop_active=true interval_seconds={} max_concurrency={:?} shared={}",

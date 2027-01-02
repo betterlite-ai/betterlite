@@ -19,6 +19,7 @@ use super::failure::{class_failure, generic_failure};
 use super::user_config::user_config_router;
 use super::{AgentRoute, RouterRouting, RouterTarget, SPECIFIC_DEPLOYMENT, routed};
 use crate::api::image_routes::ImageState;
+use crate::api::image_routes::operations::generation_defaults;
 use crate::api::image_routes::provider::{GENERATE, ImageProvider, RAW_PROMPT};
 use crate::api::image_routes::success::Logging;
 use crate::app::inference::google_sdk_call::converted;
@@ -139,7 +140,7 @@ pub(super) async fn generation(
         request.insert(RAW_PROMPT.to_owned(), value);
     }
     // A caller's values precede router defaults, which in turn precede the selected deployment.
-    ImageProvider::generation_defaults(&mut request, &settings.default_litellm_params);
+    generation_defaults(&mut request, &settings.default_litellm_params);
     let call = AsyncCall::ImageGeneration(&prompt);
     match single.async_call(&model, call, request, scope).await? {
         AsyncAnswer::Response(body) => Ok(GenericOutcome::Json(*body)),

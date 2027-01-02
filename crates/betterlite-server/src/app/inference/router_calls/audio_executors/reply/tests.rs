@@ -19,7 +19,7 @@ use super::{Answer, transcript_fields};
 use crate::api::audio_routes::calls::{AudioCallType, ServedSpeech, ServedTranscription};
 use crate::app::inference::attempt_logging::own_call::tests::{OwnEvent, OwnLog, record_own};
 use crate::app::inference::router_calls::audio_executors::handoff::UploadHandoff;
-use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors};
+use crate::app::inference::router_calls::audio_executors::{AudioExecutor, audio_executors, setup};
 use crate::app::inference::router_calls::tests::installed;
 use crate::app::inference::router_calls::{cache_executor, proxy_seam};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
@@ -134,10 +134,10 @@ async fn audio_executors_speech_ends_on_one_reading_after_its_body() {
         caller: None,
     };
     let start = clock.now();
-    let (_, exits, logging) = audio
-        .setup(&state, &mut request, AudioCallType::Speech, start)
-        .await
-        .unwrap();
+    let (_, exits, logging) =
+        setup::open(&audio, &state, &mut request, AudioCallType::Speech, start)
+            .await
+            .unwrap();
     let own = exits.map(|call| (call, logging));
     let reply = speech_reply(clock);
     let answer = Box::pin(reply.finish(&audio, &request, start, own))

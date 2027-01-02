@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::sections::azure_url_policy::AzureCredentials;
 use betterlite_config::types::ModelDeployment;
@@ -6,7 +6,6 @@ use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageInput};
 use betterlite_core::api::image_edit_call::entry::ImageEditEntry;
 use betterlite_core::api::image_edit_call::error::ImageEditError;
-use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use betterlite_core::api::image_edit_call::send::{
     CustomEditLookup, CustomEditProviders, ImageEditProvider, ImageEditProviderSource,
 };
@@ -15,16 +14,11 @@ use betterlite_core::api::image_input_options::options::ImageEditOptionalRequest
 use betterlite_core::api::image_input_options::selection::ImageEditProviderConfig;
 use betterlite_core::operation::image_edit::{ImageEditFiles, ImageEditResult};
 use betterlite_core::operation::image_generation::ImageRouteFailure;
-use betterlite_logging::logging_pre_post::error::PrePostError;
-use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_state::updates::{self, CallUpdate};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_edits::family::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::image_edits::file::ImageEditFile;
-use betterlite_provider::api::rerank_operations::logging::logging_state;
-use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 
@@ -158,37 +152,7 @@ impl ImageEditProviderConfig for OpenAiOptions {
     }
 }
 
-// Logging.update_from_kwargs on the call's logging object, with the kwargs image_edit received
-struct RouteEditLogger {
-    state: Arc<Mutex<LoggingState>>,
-    kwargs: ImageParams,
-    routed: ImageParams,
-}
-
-impl ImageEditLogger for RouteEditLogger {
-    fn update_from_kwargs(&mut self, mut record: PreCallRecord) -> Result<(), PrePostError> {
-        record.litellm_params.extend(self.routed.clone());
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let update = CallUpdate {
-            model: Some(record.model),
-            user: record.user,
-            optional_params: record.optional_params,
-            additional_params: IndexMap::from([(
-                String::from("custom_llm_provider"),
-                Json::Text(record.custom_llm_provider),
-            )]),
-        };
-        updates::update_from_kwargs(
-            &mut held,
-            &self.kwargs,
-            Some(&record.litellm_params),
-            update,
-        )
-        .map_err(|source| PrePostError::CallbackFailed {
-            message: source.to_string(),
-        })
-    }
-}
+mod logging;
 
 // litellm.aimage_edit for the picked deployment: its model, key, base and timeout, the form's uploads and its options
 pub(super) async fn edit(
@@ -218,19 +182,7 @@ pub(super) async fn edit(
         global_drop_params: setup.drop_params,
     };
     let redactor = &calls.executor.redactor;
-    let model = &deployment.litellm_model;
-    let state = if let Some(handle) = &client.logging {
-        Arc::clone(&handle.state)
-    } else {
-        let own = logging_state(redactor, "aimage_edit", model, "", &call.kwargs)
-            .map_err(|source| error::provider_failure(500, source.to_string()))?;
-        Arc::new(Mutex::new(own))
-    };
-    let mut logger = RouteEditLogger {
-        state,
-        kwargs: call.kwargs.clone(),
-        routed: client.logged_kwargs.clone(),
-    };
+    let mut logger = logging::logger(calls, client, &deployment.litellm_model, &call)?;
     let operation = ImageEditEntry {
         operation: &edits,
         logger: &mut logger,

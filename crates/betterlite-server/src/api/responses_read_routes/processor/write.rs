@@ -26,7 +26,7 @@ use crate::api::vector_search_routes::router_port::text_headers;
 
 pub(super) async fn write(
     calls: &ProviderCalls,
-    request: ProviderRequest<'_>,
+    mut request: ProviderRequest<'_>,
     deployment: &ChatDeployment,
 ) -> Result<ProviderReply, Box<ProviderCallFailure>> {
     let operation = lifecycle_operation(request.operation)?;
@@ -44,9 +44,7 @@ pub(super) async fn write(
         },
         request_timeout: calls.request_timeout,
     };
-    let mut call = write_call(&request.data, deployment, operation);
-    call.params.metadata = caller_metadata(&request.data).map(Json::Object);
-    call.params.litellm_metadata = request.litellm_metadata.map(Json::Object);
+    let call = write_call(&mut request, deployment, operation);
     if let Some(handle) = request.handle {
         // one lock for the synchronous update only, never across the provider await
         let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -101,10 +99,11 @@ fn lifecycle_operation(
 }
 
 fn write_call(
-    data: &JsonMap,
+    request: &mut ProviderRequest<'_>,
     deployment: &ChatDeployment,
     operation: LifecycleOperation,
 ) -> ResponsesLifecycleWriteCall {
+    let data = &request.data;
     ResponsesLifecycleWriteCall {
         operation,
         response_id: text(data, "response_id").unwrap_or_default(),
@@ -118,8 +117,8 @@ fn write_call(
             api_key: deployment.api_key.clone(),
             ssl_verify: None,
             litellm_call_id: text(data, "litellm_call_id"),
-            metadata: None,
-            litellm_metadata: None,
+            metadata: caller_metadata(data).map(Json::Object),
+            litellm_metadata: request.litellm_metadata.take().map(Json::Object),
         },
         adelete_responses: None,
         acancel_responses: None,

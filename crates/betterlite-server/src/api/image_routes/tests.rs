@@ -335,10 +335,10 @@ impl ImageHooks for RecordingHooks {
         &self,
         _data: &mut JsonMap,
         _key: &UserAPIKeyAuth,
-        body: JsonValue,
-        _hidden: &mut JsonMap,
+        reply: (JsonValue, &mut JsonMap),
         logging: Option<&Logging>,
     ) -> Result<JsonValue, ProxyHookError> {
+        let (body, _) = reply;
         *lock(&self.logging) = logging.map(Arc::clone);
         lock(&self.events).push(String::from("post_success"));
         let behavior = lock(&self.behavior).clone();

@@ -43,7 +43,7 @@ pub(super) async fn handle(
         Ok(incoming) => incoming,
         Err(response) => return *response,
     };
-    let form = match decode_form(state, &incoming.bytes, &incoming).await {
+    let form = match decode_form(state, &incoming.bytes, &incoming) {
         Ok(form) => form,
         Err(response) => return *response,
     };
@@ -60,7 +60,7 @@ pub(super) async fn handle(
     execute(state, output.data, &incoming, Some((uploads, logging))).await
 }
 
-async fn decode_form(
+fn decode_form(
     state: &ImageState,
     bytes: &[u8],
     incoming: &Incoming,

@@ -40,24 +40,7 @@ pub(super) async fn read(
     request: ProviderRequest<'_>,
     deployment: &ChatDeployment,
 ) -> Result<ProviderReply, Box<ProviderCallFailure>> {
-    let call = match request.operation {
-        ProviderOperation::Get => ReadCall::Retrieve(ResponsesRetrieveCall {
-            identity: read_identity(&request, deployment),
-            extra_query: None,
-            extra_body: None,
-            aget_responses: None,
-        }),
-        ProviderOperation::InputItems => {
-            ReadCall::InputItems(input_items_call(&request, deployment))
-        }
-        ProviderOperation::Delete | ProviderOperation::Cancel => {
-            let failure = ProviderFailure::status(
-                500,
-                String::from("a write operation reached the read lifecycle"),
-            );
-            return Err(Box::new(ProviderCallFailure::api(failure, None)));
-        }
-    };
+    let call = prepare(&request, deployment)?;
     // aget_responses maps its failure with the provider the response id names, else the one it was given
     let provider = text(&request.data, "response_id")
         .and_then(|id| decode_response_id(&id).custom_llm_provider.flatten())
@@ -216,4 +199,29 @@ fn timeout(data: &JsonMap) -> Option<LifecycleTimeout> {
         )
         | None => None,
     }
+}
+
+fn prepare(
+    request: &ProviderRequest<'_>,
+    deployment: &ChatDeployment,
+) -> Result<ReadCall, Box<ProviderCallFailure>> {
+    let call = match request.operation {
+        ProviderOperation::Get => ReadCall::Retrieve(ResponsesRetrieveCall {
+            identity: read_identity(request, deployment),
+            extra_query: None,
+            extra_body: None,
+            aget_responses: None,
+        }),
+        ProviderOperation::InputItems => {
+            ReadCall::InputItems(input_items_call(request, deployment))
+        }
+        ProviderOperation::Delete | ProviderOperation::Cancel => {
+            let failure = ProviderFailure::status(
+                500,
+                String::from("a write operation reached the read lifecycle"),
+            );
+            return Err(Box::new(ProviderCallFailure::api(failure, None)));
+        }
+    };
+    Ok(call)
 }

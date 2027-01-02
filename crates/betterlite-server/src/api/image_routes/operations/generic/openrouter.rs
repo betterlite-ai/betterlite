@@ -36,7 +36,7 @@ use chrono::Utc;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
-use super::super::super::{edit::routed_field, provider::ImageProvider, success::ImageMetadata};
+use super::super::super::{edit::routed_field, success::ImageMetadata};
 use super::super::seam::{Kept, RouteImageOperations, configured_secret, outbound_base};
 use crate::state::ServerState;
 
@@ -142,103 +142,100 @@ pub(super) async fn resolved_config<'call>(
     })
 }
 
-impl ImageProvider {
-    // Config rows and the executor's deployments have the same order, including fallback targets.
-    pub(in crate::api::image_routes) fn deployment_slot(
-        server: &ServerState,
-        deployment: &ChatDeployment,
-    ) -> Option<usize> {
-        server
-            .executor
-            .deployments
-            .iter()
-            .position(|row| row.model_id == deployment.model_id)
-    }
+// Config rows and the executor's deployments have the same order, including fallback targets.
+pub(in crate::api::image_routes) fn deployment_slot(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+) -> Option<usize> {
+    server
+        .executor
+        .deployments
+        .iter()
+        .position(|row| row.model_id == deployment.model_id)
+}
 
-    // An OpenRouter edit may fall back to Studio. The generic price policy has no Gemini edit adapter.
-    pub(in crate::api::image_routes) fn studio_edit_cost(
-        server: &ServerState,
-        slot: usize,
-        model: &str,
-        bill: &CostRequest<'_>,
-    ) -> Option<Decimal> {
-        let parts = AnswerParts::read(bill).ok()?;
-        let image = parts.completion_args(bill).charge.response.image;
-        let ImageResponseView::Image(response) = image.response else {
-            return None;
+// An OpenRouter edit may fall back to Studio. The generic price policy has no Gemini edit adapter.
+pub(in crate::api::image_routes) fn studio_edit_cost(
+    server: &ServerState,
+    slot: usize,
+    model: &str,
+    bill: &CostRequest<'_>,
+) -> Option<Decimal> {
+    let parts = AnswerParts::read(bill).ok()?;
+    let image = parts.completion_args(bill).charge.response.image;
+    let ImageResponseView::Image(response) = image.response else {
+        return None;
+    };
+    let service = server.cost_service.service.as_ref().ok()?;
+    let lookup = service.lookup.load();
+    let sections = &server.config.sections;
+    let prices = &sections.deployment_pricing_params;
+    let entry = sections.quality_router.deployments.get(slot);
+    let row = prices.configured_prices(slot, entry.and_then(|rate| rate.input_cost_per_token))?;
+    let rates = transcode(&row).ok()?;
+    let provider = bill.custom_llm_provider;
+    let info = resolve_image_model_info(model, provider, Some(&rates), &lookup).ok()?;
+    if let Some(ImageUsageView::Image(usage)) = &response.usage {
+        let request = ImageUsageCostRequest {
+            model,
+            custom_llm_provider: provider,
+            model_info: Some(&info),
+            usage,
+            moment: Utc::now(),
         };
-        let service = server.cost_service.service.as_ref().ok()?;
-        let lookup = service.lookup.load();
-        let sections = &server.config.sections;
-        let prices = &sections.deployment_pricing_params;
-        let entry = sections.quality_router.deployments.get(slot);
-        let row =
-            prices.configured_prices(slot, entry.and_then(|rate| rate.input_cost_per_token))?;
-        let rates = transcode(&row).ok()?;
-        let provider = bill.custom_llm_provider;
-        let info = resolve_image_model_info(model, provider, Some(&rates), &lookup).ok()?;
-        if let Some(ImageUsageView::Image(usage)) = &response.usage {
-            let request = ImageUsageCostRequest {
-                model,
-                custom_llm_provider: provider,
-                model_info: Some(&info),
-                usage,
-                moment: Utc::now(),
-            };
-            if let Some(cost) = image_usage_cost(&request, &lookup, &service.database).ok()? {
-                return Some(cost);
-            }
-        }
-        flat_image_cost(Some(&info), response.image_count).ok()
-    }
-
-    pub(in crate::api::image_routes) fn apply_defaults(
-        server: Option<&ServerState>,
-        deployment: &ChatDeployment,
-        options: &mut ImageParams,
-        edit: bool,
-    ) {
-        let model = &deployment.litellm_model;
-        if !(model.starts_with("openrouter/") || edit && model.starts_with(MODEL_PREFIX)) {
-            return;
-        }
-        // The SDK consumes the authorized mock before it sends any provider JSON.
-        let allowed = if edit { routed_field } else { provider_default };
-        options.retain(|name, _| {
-            matches!(name.as_str(), "litellm_call_id" | "prompt")
-                || !edit && name == "mock_response"
-                || allowed(name)
-        });
-        let mut fill = |name: &str, default: Option<Json>| {
-            if matches!(options.get(name), None | Some(Json::Null))
-                && let Some(value) = default
-            {
-                options.insert(name.to_owned(), value);
-            }
-        };
-        apply_image_fields(deployment, edit, &mut fill);
-        let loaded = server.and_then(|active| {
-            let slot = Self::deployment_slot(active, deployment)?;
-            let config = &active.config;
-            let identity = &config.sections.deployment_identity;
-            identity.loaded_params(&config.document, slot)
-        });
-        let mut fields = loaded.unwrap_or_default();
-        for name in ["response_format", "extra_headers", "headers"] {
-            if edit || name != "headers" {
-                fill(name, fields.shift_remove(name));
-            }
+        if let Some(cost) = image_usage_cost(&request, &lookup, &service.database).ok()? {
+            return Some(cost);
         }
     }
+    flat_image_cost(Some(&info), response.image_count).ok()
+}
 
-    pub(crate) fn generation_defaults(request: &mut ImageParams, defaults: &ImageParams) {
-        for (name, value) in defaults {
-            if matches!(request.get(name), None | Some(Json::Null))
-                && !matches!(value, Json::Null)
-                && (matches!(name.as_str(), "headers" | "extra_headers") || provider_default(name))
-            {
-                request.insert(name.clone(), value.clone());
-            }
+pub(in crate::api::image_routes) fn apply_defaults(
+    server: Option<&ServerState>,
+    deployment: &ChatDeployment,
+    options: &mut ImageParams,
+    edit: bool,
+) {
+    let model = &deployment.litellm_model;
+    if !(model.starts_with("openrouter/") || edit && model.starts_with(MODEL_PREFIX)) {
+        return;
+    }
+    // The SDK consumes the authorized mock before it sends any provider JSON.
+    let allowed = if edit { routed_field } else { provider_default };
+    options.retain(|name, _| {
+        matches!(name.as_str(), "litellm_call_id" | "prompt")
+            || !edit && name == "mock_response"
+            || allowed(name)
+    });
+    let mut fill = |name: &str, default: Option<Json>| {
+        if matches!(options.get(name), None | Some(Json::Null))
+            && let Some(value) = default
+        {
+            options.insert(name.to_owned(), value);
+        }
+    };
+    apply_image_fields(deployment, edit, &mut fill);
+    let loaded = server.and_then(|active| {
+        let slot = deployment_slot(active, deployment)?;
+        let config = &active.config;
+        let identity = &config.sections.deployment_identity;
+        identity.loaded_params(&config.document, slot)
+    });
+    let mut fields = loaded.unwrap_or_default();
+    for name in ["response_format", "extra_headers", "headers"] {
+        if edit || name != "headers" {
+            fill(name, fields.shift_remove(name));
+        }
+    }
+}
+
+pub(crate) fn generation_defaults(request: &mut ImageParams, defaults: &ImageParams) {
+    for (name, value) in defaults {
+        if matches!(request.get(name), None | Some(Json::Null))
+            && !matches!(value, Json::Null)
+            && (matches!(name.as_str(), "headers" | "extra_headers") || provider_default(name))
+        {
+            request.insert(name.clone(), value.clone());
         }
     }
 }

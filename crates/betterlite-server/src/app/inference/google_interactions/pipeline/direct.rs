@@ -1,3 +1,4 @@
+use crate::app::inference::google_interactions::headers::response_headers;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -44,7 +45,7 @@ impl MessagesDispatch for InteractionDirect {
             .map_err(|failure| {
                 let mut raised = class_failure(&failure.class());
                 if let (MessagesCallError::Call(call), Some(headers)) =
-                    (&mut raised, failure.response_headers())
+                    (&mut raised, response_headers(&failure))
                 {
                     call.provider_headers = Some(Box::new(headers));
                 }

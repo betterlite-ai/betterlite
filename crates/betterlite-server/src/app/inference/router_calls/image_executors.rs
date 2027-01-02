@@ -120,13 +120,11 @@ impl ImageExecutor {
         self.uploads.get(key).map(Some)
     }
 
-    pub(crate) async fn run(
+    async fn select(
         &self,
         request: &GenericRequest,
-        direct: Option<&ImageProvider>,
-    ) -> Result<GenericOutcome, GenericError> {
-        // Routed calls already run inside the router's attempt logging wrapper; a direct one is litellm.aimage_edit's own @client step.
-        let direct_logging = direct.and(request.logging.as_ref());
+        direct_logging: Option<&LoggingHandle>,
+    ) -> Result<(ChatDeployment, Option<(OwnCall, LoggingState)>), GenericError> {
         let call_type = Some(request.call_type.as_str());
         let stamped = direct_logging
             .map(|handle| self.attempts.stamp(handle, &request.args, call_type))
@@ -155,30 +153,20 @@ impl ImageExecutor {
                 return Err(GenericError::from(error.class));
             }
         };
+        Ok((deployment, own))
+    }
+
+    pub(crate) async fn run(
+        &self,
+        request: &GenericRequest,
+        direct: Option<&ImageProvider>,
+    ) -> Result<GenericOutcome, GenericError> {
+        // Routed calls already run inside the router's attempt logging wrapper; a direct one is litellm.aimage_edit's own @client step.
+        let direct_logging = direct.and(request.logging.as_ref());
+        let (deployment, own) = self.select(request, direct_logging).await?;
         let files = self.edit_files(request)?;
         let provider = direct.unwrap_or(&self.provider);
-        let mut client = RecordingClient::from(provider.calls.as_ref());
-        client.logging.clone_from(&request.logging);
-        // image_edit logs the litellm_call_id and model_info of the router's kwargs, which provider defaults may filter out
-        let logged = ["litellm_call_id", "model_info"]
-            .into_iter()
-            .filter_map(|name| {
-                let value = request
-                    .args
-                    .get(name)
-                    .filter(|found| !matches!(found, Json::Null))?;
-                Some((name.to_owned(), value.clone()))
-            });
-        client.logged_kwargs.extend(logged);
-        if let Some(handle) = &request.logging
-            && !client.logged_kwargs.contains_key("litellm_call_id")
-        {
-            let held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let id = Json::Text(held.litellm_call_id.clone());
-            client
-                .logged_kwargs
-                .insert("litellm_call_id".to_owned(), id);
-        }
+        let client = recording_client(provider, request);
         let record = Arc::clone(&client.record);
         let start = self.clock.now();
         let call = provider.send(&deployment, &request.args, files.as_deref(), client);
@@ -282,4 +270,30 @@ impl ImageExecutor {
         }
         Ok(GenericOutcome::Json(body))
     }
+}
+
+fn recording_client(provider: &ImageProvider, request: &GenericRequest) -> RecordingClient {
+    let mut client = RecordingClient::from(provider.calls.as_ref());
+    client.logging.clone_from(&request.logging);
+    // image_edit logs the litellm_call_id and model_info of the router's kwargs, which provider defaults may filter out
+    let logged = ["litellm_call_id", "model_info"]
+        .into_iter()
+        .filter_map(|name| {
+            let value = request
+                .args
+                .get(name)
+                .filter(|found| !matches!(found, Json::Null))?;
+            Some((name.to_owned(), value.clone()))
+        });
+    client.logged_kwargs.extend(logged);
+    if let Some(handle) = &request.logging
+        && !client.logged_kwargs.contains_key("litellm_call_id")
+    {
+        let held = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = Json::Text(held.litellm_call_id.clone());
+        client
+            .logged_kwargs
+            .insert("litellm_call_id".to_owned(), id);
+    }
+    client
 }

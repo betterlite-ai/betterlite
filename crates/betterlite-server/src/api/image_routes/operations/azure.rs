@@ -6,7 +6,7 @@ use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_azure::endpoints::projection::LiteLlmParams;
 use betterlite_azure::image_transport::SystemClock;
 use betterlite_azure::images::error::ImageError;
-use betterlite_azure::images::generation::{Generation, Runtime, begin, finish, send};
+use betterlite_azure::images::generation::{Begun, Generation, Runtime, begin, finish, send};
 use betterlite_config::sections::azure_endpoints::Settings as EndpointSettings;
 use betterlite_config::types::Config;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
@@ -116,21 +116,8 @@ async fn generated(
         state: logging,
         env: &env,
     };
-    // the runtime borrows the logger only for begin, so nothing it holds crosses the send
-    let begun = {
-        let mut runtime = Runtime {
-            endpoints: &setup.endpoints,
-            environment: &operations.calls.generation.environment,
-            sources: &NoSources,
-            refresh_enabled: setup.refresh_enabled,
-            polling_timeout: setup.polling_timeout,
-            constructor: client,
-            clock: &clock,
-            logger: &mut log,
-        };
-        begin(call, &mut runtime)
-    }
-    .map_err(|error| raised(&error, model.as_deref(), provider))?;
+    let begun = start_generation(operations, call, &clock, &mut log)
+        .map_err(|error| raised(&error, model.as_deref(), provider))?;
     let sent = send(&begun, client, &clock, setup.polling_timeout).await;
     if let Ok(response) = &sent {
         let record = &operations.client.record;
@@ -220,4 +207,26 @@ fn raised(error: &ImageError, model: Option<&str>, provider: &str) -> Box<RawExc
         provider,
         class,
     ))
+}
+
+fn start_generation(
+    operations: &RouteImageOperations<'_>,
+    call: Generation<'_>,
+    clock: &SystemClock,
+    log: &mut LogContext<'_, '_>,
+) -> Result<Begun, ImageError> {
+    let setup = &operations.calls.generation.azure;
+    let client = &operations.calls.executor.client;
+    // the runtime borrows the logger only for begin, so nothing it holds crosses the send
+    let mut runtime = Runtime {
+        endpoints: &setup.endpoints,
+        environment: &operations.calls.generation.environment,
+        sources: &NoSources,
+        refresh_enabled: setup.refresh_enabled,
+        polling_timeout: setup.polling_timeout,
+        constructor: client,
+        clock,
+        logger: log,
+    };
+    begin(call, &mut runtime)
 }

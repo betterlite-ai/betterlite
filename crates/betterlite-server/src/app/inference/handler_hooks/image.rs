@@ -21,12 +21,11 @@ impl ImageHooks for HandlerHooks {
         &self,
         data: &mut JsonMap,
         key: &UserAPIKeyAuth,
-        body: JsonValue,
-        hidden: &mut JsonMap,
+        reply: (JsonValue, &mut JsonMap),
         logging: Option<&Logging>,
     ) -> Result<JsonValue, ProxyHookError> {
         let state = logging.map(Arc::as_ref);
-        self.post_success(data, key, body, hidden, state).await
+        self.post_success(data, key, reply, state).await
     }
 
     async fn headers_hook(

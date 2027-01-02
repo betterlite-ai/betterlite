@@ -422,7 +422,7 @@ async fn image_post_call_hook_answers_the_hooks_body() {
     let mut hidden = object(r#"{"model_id": "dep-1"}"#);
     let sent = image_json(r#"{"created": 1, "data": []}"#);
     let answered = port
-        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .post_call_hook(&mut data, &key, (sent, &mut hidden), None)
         .await;
     assert_eq!(answered, Ok(image_json(r#"{"created": 2, "data": []}"#)));
     assert_eq!(test.hooks.calls().successes, 1);
@@ -443,7 +443,7 @@ async fn image_post_call_hook_drops_the_headers_its_hidden_params_no_longer_carr
     let mut hidden = object(r#"{"model_id": "dep-1", "additional_headers": {"x-old": "1"}}"#);
     let sent = image_json(r#"{"created": 1, "data": []}"#);
     let answered = port
-        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .post_call_hook(&mut data, &key, (sent, &mut hidden), None)
         .await;
     assert_eq!(answered, Ok(image_json(r#"{"created": 2, "data": []}"#)));
     // hidden_params.get("additional_headers", {}) sends none once the hook's hidden params lack the key
@@ -466,7 +466,7 @@ async fn image_post_call_hook_hands_the_hidden_params_and_keeps_the_data_edits()
     let mut hidden = object(r#"{"model_id": "dep-1", "additional_headers": {"x-old": "1"}}"#);
     let sent = image_json(r#"{"created": 1, "data": []}"#);
     let answered = port
-        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .post_call_hook(&mut data, &key, (sent, &mut hidden), None)
         .await;
     // the body leaves without the hidden params the hook was handed
     assert_eq!(answered, Ok(image_json(r#"{"created": 1, "data": []}"#)));
@@ -493,7 +493,7 @@ async fn image_post_call_refusal_is_the_answer() {
     let sent = image_json(r#"{"data": []}"#);
     let (mut data, mut hidden) = (JsonMap::new(), JsonMap::new());
     let answered = port
-        .post_call_hook(&mut data, &key, sent, &mut hidden, None)
+        .post_call_hook(&mut data, &key, (sent, &mut hidden), None)
         .await;
     assert_eq!(answered, Err(refusal));
 }

@@ -79,10 +79,10 @@ impl HandlerHooks {
         &self,
         data: &mut JsonMap,
         key: &UserAPIKeyAuth,
-        body: JsonValue,
-        hidden: &mut JsonMap,
+        reply: (JsonValue, &mut JsonMap),
         logging: Option<&Mutex<LoggingState>>,
     ) -> Result<JsonValue, ProxyHookError> {
+        let (body, hidden) = reply;
         let sent = with_hidden(body, hidden);
         let before = metadata_snapshot(data);
         let hooked = post_call_success_hook(&self.logging, data, key, sent).await;

@@ -20,28 +20,28 @@ use indexmap::IndexMap;
 use crate::api::interaction_routes::calls::Failure;
 use crate::api::responses_routes::provider::bridge::BridgedError;
 
-impl Failure {
-    pub(crate) fn response_headers(&self) -> Option<ResponseHeaders> {
-        match self {
-            Self::Get(failure) => match &failure.error {
-                InteractionGetError::Transport(error) => status_headers(error),
-                InteractionGetError::Provider(error) => provider_headers(error),
-                InteractionGetError::Logging(_)
-                | InteractionGetError::Client(_)
-                | InteractionGetError::Unsupported { .. } => None,
-            },
-            Self::Delete(failure) => lifecycle(&failure.error),
-            Self::Cancel(failure) => lifecycle(&failure.error),
-            Self::Create(failure) => {
-                if let InteractionCreateError::Native(native) = &failure.error {
-                    native_headers(native)
-                } else if let InteractionCreateError::Bridge(bridge) = &failure.error {
-                    bridged_headers(bridge)
-                } else {
-                    None
-                }
+pub(super) fn response_headers(cause: &Failure) -> Option<ResponseHeaders> {
+    match cause {
+        Failure::Get(failure) => match &failure.error {
+            InteractionGetError::Transport(error) => status_headers(error),
+            InteractionGetError::Provider(error) => provider_headers(error),
+            InteractionGetError::Logging(_)
+            | InteractionGetError::Client(_)
+            | InteractionGetError::Unsupported { .. } => None,
+        },
+        Failure::Delete(failure) => lifecycle(&failure.error),
+        Failure::Cancel(failure) => lifecycle(&failure.error),
+        Failure::Create(failure) => {
+            if let InteractionCreateError::Native(native) = &failure.error {
+                native_headers(native)
+            } else if let InteractionCreateError::Bridge(bridge) = &failure.error {
+                bridged_headers(bridge)
+            } else {
+                None
             }
-            Self::Argument(_) | Self::Timeout(_) | Self::Response(_) | Self::Poll(_) => None,
+        }
+        Failure::Argument(_) | Failure::Timeout(_) | Failure::Response(_) | Failure::Poll(_) => {
+            None
         }
     }
 }
