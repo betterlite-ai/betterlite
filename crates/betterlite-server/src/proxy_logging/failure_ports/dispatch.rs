@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::runtime::FailureRuntime;
-use crate::routes::chat::call_hooks::apply_privacy;
+use crate::routes::chat::call_hooks::message_logging::apply_privacy;
 
 // which of Logging's failure entries a blocking thread runs on the request's state
 #[derive(Clone, Copy)]

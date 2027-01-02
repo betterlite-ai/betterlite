@@ -42,7 +42,7 @@ use crate::app::edge::lens::inference;
 use crate::app::edge::lens::ports::{RandomIds, SystemClock};
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::chat::call_hooks::failure::exception_response;
-use crate::routes::chat::call_hooks::inherited_privacy;
+use crate::routes::chat::call_hooks::message_logging::inherited_privacy;
 use crate::routes::tests::{empty_config, state_for};
 
 const SLOW_DOWN: &str = r#"{"error":{"message":"slow down","type":"rate_limit_error","param":"model","code":"429","provider_specific_fields":{"retry":{"seconds":7}}}}"#;

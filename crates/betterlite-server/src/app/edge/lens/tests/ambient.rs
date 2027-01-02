@@ -33,7 +33,7 @@ use super::{ANALYSIS, COMPLETION, PEER, analysis_request, identity};
 use crate::app::edge::lens::billing::{Identities, JobAuthorizer};
 use crate::app::edge::lens::chat::LoopbackChat;
 use crate::auth::auth_identity::StageFailure;
-use crate::routes::chat::call_hooks::inherited_privacy;
+use crate::routes::chat::call_hooks::message_logging::inherited_privacy;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 use crate::virtual_key_auth::ports::{InternalAdmission, PrincipalProjection, ProjectionError};

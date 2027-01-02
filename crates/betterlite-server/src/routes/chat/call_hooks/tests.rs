@@ -31,7 +31,8 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::failure::{RaisedAt, clause_exception, hook_exception};
-use super::{CallFailure, RouteHooks, inherited_privacy, request_data};
+use super::message_logging::inherited_privacy;
+use super::{CallFailure, RouteHooks, request_data};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;

@@ -1,5 +1,6 @@
 pub(crate) mod error;
 pub(crate) mod failure;
+pub(crate) mod message_logging;
 pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -13,13 +14,10 @@ use betterlite_context::call_context::{CallContext as DispatchContext, CallInput
 use betterlite_core::dispatch::{Dispatch, error::DispatchError};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
-use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::{Either, FutureExt as _, select};
-use opentelemetry::Context;
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -41,6 +39,7 @@ use crate::proxy_logging::state::route_hooks::{
 use crate::state::ServerState;
 
 use self::error::HookSetupError;
+use self::message_logging::{apply_privacy, inherited_privacy};
 
 // what ended a hooked call: the during-call hook, or the call itself
 pub(crate) enum CallFailure<E> {
@@ -95,22 +94,6 @@ pub(crate) async fn dispatch_call(
             step.hooks.during(&mut step.data, call_id, stamped).await
         }
         None => call.await.map_err(CallFailure::Call),
-    }
-}
-
-// _inherited_message_logging_disabled: a caller such as Lens puts its privacy in the context around the in-process call
-pub(crate) fn inherited_privacy() -> bool {
-    Context::map_current(|context| {
-        context
-            .get::<PrivacyContext>()
-            .is_some_and(|inherited| inherited.message_logging_disabled)
-    })
-}
-
-pub(crate) fn apply_privacy(state: &mut LoggingState) {
-    if inherited_privacy() {
-        let params = &mut state.callback_dynamic_params;
-        params.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
     }
 }
 
