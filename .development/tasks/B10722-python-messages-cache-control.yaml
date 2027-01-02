@@ -1,0 +1,132 @@
+id: B10722
+title: The Python Anthropic Messages session injects cache_control through the gateway's adapter, moved to betterlite-provider
+description: >-
+  B7843's Python Messages session never places a cache breakpoint. `MessagesCore::dispatch_native` (crates/betterlite-python/src/messages/session.rs L121-L143) hands the session itself to B1134's public dispatch as the cache hook, and its `maybe_inject_cache_control` (L146-L158) returns the messages and system unchanged, under a comment that B4126 owns the injection until it lands. B4125 and B4126 are done. Core calls the hook once per call with the call's kwargs borrowed mutably (crates/betterlite-core/src/api/messages_native_call/prepare.rs L61-L72), so today a Python caller's cache_control_injection_points and enable_prompt_caching reach the provider call unread, and litellm.enable_anthropic_prompt_caching changes nothing. LiteLLM runs AnthropicCacheControlHook.maybe_inject_cache_control from both entry points (handler.py L271-L277 in anthropic_messages, L468-L474 in anthropic_messages_handler). The hook applies the configured points first. Without them it picks the opt-in defaults, the system prompt and the last turn, when litellm.enable_anthropic_prompt_caching or the request's enable_prompt_caching is True. It returns the new messages and system and writes the points it could not place on messages back into kwargs. B4125 ported that logic as betterlite-prompts' `maybe_inject_cache_control` (crates/betterlite-prompts/src/cache_defaults/messages.rs L21-L62), and B10246 wired the /v1/messages gateway to it through an adapter in crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs. The Python session needs that same adapter. A second copy in betterlite-python is not allowed, so this task moves the adapter once to betterlite-provider and calls it from both.
+
+
+  Home. Module `api::messages_native_prepare::anthropic_send::cache` (crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/cache.rs), declared with `pub mod cache;` in anthropic_send.rs next to B10247's host. betterlite-python and betterlite-server both depend on betterlite-provider directly and provider depends on neither (`cargo metadata --no-deps`), so no cycle appears and no Cargo.toml changes. Every crate the moved code imports is already a provider dependency: betterlite-prompts, -context, -core, -models and -config, futures-util, indexmap, serde and serde_json.
+
+
+  What moves out of gateway/cache.rs, unchanged except for visibility, paths and the reads named here:
+
+  1. `CallFacts` with its `Provider` record and its `ModelFacts` and `CacheFacts` impls (L31-L78). supports_prompt_caching builds its resolution and capability stack with the provider host's own `resolution()` and `capabilities()` (anthropic_send/host.rs L55-L95) instead of the gateway's copies.
+
+  2. The body of the gateway's `CacheControlHook` impl (L109-L147). It becomes the `CacheControlHook` impl of a new pub struct `CacheInjection<'call> { pub host: &'call AnthropicMessagesHost, pub keys: &'call Mutex<ModelCostKeys>, pub settings: Settings }`, where Settings is betterlite-config's prompt_cache_accounting::Settings (prompt_cache_accounting.rs L43-L47) and Mutex is std's. It builds `CachePolicy { global_enabled: settings.enabled, ttl: settings.ttl.map(CacheTtl::as_str) }`, the value the gateway's policy() builds today, reads `environment: &self.host.environment`, and keeps global_api_base None.
+
+  3. `as_json` and `raised` (L149-L168).
+
+
+  What stays in the server. `GatewayCache` with its `startup`, `overrides` and `cost` fields and its `policy()` (L80-L107), since the runtime override store lives in betterlite-server-ops. policy() keeps its two override reads and returns the Settings value instead of the CachePolicy. Its `environment` field goes: the gateway fills it and the host's environment from the same `self.environment.clone()` (gateway/host.rs L86-L92 and L125). Drop the field, its line in GatewayHosts::current and the `host.cache.environment` assertion in the_gateway_reads_the_shared_environment_and_its_clock (gateway/tests.rs L910); the host assertion on the next line stays. `impl CacheControlHook for GatewayHost` stays, and its body becomes one CacheInjection built from `&self.anthropic`, `&self.cache.cost.keys` and `self.cache.policy()`. B1118's entry pass (gateway/service.rs L64) and the native pass (gateway/port.rs L118) keep handing over the GatewayHost, and the gateway's cache tests call it unchanged.
+
+
+  The gateway's copies of the host methods. B10246 copied AnthropicMessagesHost::capabilities and ::resolution into free functions in gateway/host.rs L197-L231, because provider's are pub(crate). Make the two provider methods pub, delete the copies and the imports only they used, and call the methods at the three other callers: gateway/policies.rs L187, gateway/bridge.rs L131-L132 and gateway/port/vertex.rs L93-L109.
+
+
+  The Python settings. LiteLLM reads litellm.enable_anthropic_prompt_caching and litellm.anthropic_prompt_caching_ttl as module attributes at call time (anthropic_cache_control_hook.py L742 and L642-L645). Their defaults come from LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING and LITELLM_ANTHROPIC_PROMPT_CACHING_TTL, read once at import (litellm/__init__.py L342-L346). Only True enables, and only "5m" or "1h" sets a TTL; any other TTL keeps Anthropic's 5-minute ephemeral default. calls.py builds a new session for every call (execute and execute_async, L110-L125), so the session settings text is read at call time too. The two settings travel in that text and not in core's CallSettings, since CallSettings denies unknown fields and the gateway and the router share it.
+
+  - calls.py `session_settings` (L53-L57) adds `"prompt_caching": {"enabled": betterlite.enable_anthropic_prompt_caching, "ttl": betterlite.anthropic_prompt_caching_ttl}`, each value through JSON.validate_python. The module attributes are set in betterlite/__init__.py L91-L93.
+
+  - convert.rs `SessionWire` (L21-L27) gains `prompt_caching: Option<PromptCaching>`, a deny_unknown_fields struct with `enabled: bool` and `ttl: Option<String>`.
+
+  - MessagesCore (session.rs L47-L54) gains a private `prompt_caching: Settings`. build fills it from the wire, the TTL through `ttl_from_setting` (prompt_cache_accounting.rs L83-L91). When the wire carries no prompt_caching, the session takes the section's environment defaults, `prompt_cache_accounting::Raw::default().convert(&environment)` with `Section` in scope. That is the parse the server runs at startup and gives the values LiteLLM's module attributes start from. It is also the Python Router's case: crates/betterlite-python/src/router_call/executors.rs L40 builds its session from "{}". A convert error gets its own SessionError variant and PyErr arm in messages/error.rs (L20-L53); Credentials would name the wrong setting.
+
+  - dispatch_native builds `CacheInjection { host: &self.host, keys: &keys, settings: self.prompt_caching }` over a fresh `Mutex::new(ModelCostKeys::default())` for each call, as the provider's send builds fresh keys (send.rs L162), and passes it as the seams' cache. Delete `impl CacheControlHook for MessagesCore` and its comment. The router's dispatcher calls dispatch_native too (router_call/dispatcher.rs L35), so Python Router messages calls inject as well.
+
+
+  The session runs one cache pass per call, the handler's. It never runs B1118's entry pipeline, so the async wrapper's first pass (handler.py L275) has no counterpart here. In LiteLLM the handler's pass adds nothing once the first pass placed a mark, because the configured points were popped and the defaults stand down on existing marks. The one call that differs is logged under deviations below: write docs/deviations/B10722.yaml with it.
+
+
+  Tests.
+
+  - api::messages_native_prepare::anthropic_send::tests::cache_injection, in the new anthropic_send/tests/cache_injection.rs with `mod cache_injection;` in anthropic_send/tests.rs. It drives CacheInjection over a host whose cost map and catalog list claude-sonnet-4-5 with litellm_provider anthropic and supports_prompt_caching true. Configured message points mark the user turn and leave no cache_control_injection_points in kwargs. A configured list that also holds a tool_config point leaves only that point in kwargs. Settings enabled with ttl OneHour mark the system prompt and the last turn with type ephemeral and ttl 1h. enable_prompt_caching true in kwargs marks them with the settings off and takes the key out of kwargs. Nothing configured and everything off returns the messages and system as they came.
+
+  - messages::session::tests, in the new crates/betterlite-python/src/messages/session/tests.rs with `mod tests;` in session.rs. A wire prompt_caching with enabled true and ttl "1h" gives an enabled session with OneHour, and ttl "10m" gives no TTL. A wire without prompt_caching takes LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING and LITELLM_ANTHROPIC_PROMPT_CACHING_TTL from its environment, and an empty environment leaves caching off. MessagesCore::messages against a betterlite-http-fixture upstream sends the system prompt and the last turn marked when the wire enables caching, and the user turn marked when forwarded carries a configured user point with caching off. Add `request_session_wire_reads_prompt_caching` to messages/convert/tests.rs for the wire shape.
+
+  - crates/betterlite-python/tests/test_anthropic_messages.py gains six tests named test_cache_*. Each sends betterlite's call and LiteLLM's (LITELLM_ASYNC.acreate with the same arguments) to one MessagesServer, then asserts the two recorded bodies are equal and hold the marks the case expects. test_cache_configured calls create with cache_control_injection_points [{location: message, role: user}]. test_cache_global sets enable_anthropic_prompt_caching True on both modules and sends system SYSTEM_BLOCKS. test_cache_ttl does the same with anthropic_prompt_caching_ttl "1h" and expects ttl 1h in each mark. test_cache_request_flag passes enable_prompt_caching=True with both globals off, and neither body holds an enable_prompt_caching key. test_cache_async_entry calls betterlite.messages.anthropic_messages with configured points. test_cache_off configures nothing and neither body holds cache_control.
+
+  - The gateway tests under routes::anthropic_messages::gateway, cache_tests and gateway_cache_follows_a_swapped_cost_map included, keep passing with only the L910 assertion gone.
+scope:
+  paths:
+  - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send.rs
+  - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/cache.rs
+  - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/host.rs
+  - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/tests.rs
+  - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/tests/cache_injection.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/policies.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/port/vertex.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/cache_tests.rs
+  - crates/betterlite-python/src/messages/session.rs
+  - crates/betterlite-python/src/messages/session/tests.rs
+  - crates/betterlite-python/src/messages/convert.rs
+  - crates/betterlite-python/src/messages/convert/tests.rs
+  - crates/betterlite-python/src/messages/error.rs
+  - crates/betterlite-python/python/betterlite/_messages/calls.py
+  - crates/betterlite-python/tests/test_anthropic_messages.py
+  - docs/deviations/B10722.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L271-L277
+  why: The async entry anthropic_messages runs the cache hook after the sanitizers and before the pre-request hooks, with the model, provider, tools and api_base of the call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L468-L474
+  why: anthropic_messages_handler runs the same hook again, the pass core's prepare.rs mirrors and the only one the Python session runs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L938-L1008
+  why: maybe_inject_cache_control pops enable_prompt_caching and the configured points, falls back to the defaults, and writes the points left over back into kwargs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L717-L763
+  why: get_default_injection_points reads litellm.enable_anthropic_prompt_caching at call time, and only True counts.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L633-L645
+  why: _default_control reads litellm.anthropic_prompt_caching_ttl at call time and adds a ttl only for 5m or 1h.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L342-L346
+  why: The two module attributes and the environment variables they start from at import.
+dod:
+- text: "api::messages_native_prepare::anthropic_send::cache holds CacheInjection with the moved facts and JSON conversion, and its tests cover configured points, the tool_config point kept in kwargs, the global default with its TTL, the request flag and the off case."
+  proof: [injection-tests, no-copies]
+- text: "The gateway's cache hook is one CacheInjection over its host, its live keys and its override-aware settings, the copies of the host methods are gone, and every gateway test still passes."
+  proof: [gateway-tests, no-copies]
+- text: "The Python session injects through CacheInjection with the settings its wire names, or the environment defaults when it names none, and its Rust tests show the marks in the provider request."
+  proof: [python-native, no-copies]
+- text: "A Python call with configured points, the global flag, the TTL or the request flag sends the body LiteLLM sends, marks included, from the sync and the async entry."
+  proof: [python-calls]
+checks:
+  optional: []
+  commands:
+  - id: injection-tests
+    why: the shared adapter is missing, or it places, keeps or pops points differently from the gateway's
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::messages_native_prepare::anthropic_send::tests::cache_injection::/)'
+  - id: gateway-tests
+    why: the gateway's cache hook, its overrides or a caller of the deleted host copies behaves differently after the move
+    run: grep -q 'CacheInjection' crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::/)'
+  - id: python-native
+    why: the session still skips the injection, drops its wire settings or lost the environment defaults, or a session build broke for the router
+    run: grep -q 'CacheInjection' crates/betterlite-python/src/messages/session.rs && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^messages::session::tests::/) | test(/^messages::convert::tests::request_/) | test(/^router_call::executors::tests::/)'
+  - id: python-calls
+    why: a Python call sends a body without the breakpoints LiteLLM places, or the package stopped passing the module settings
+    run: grep -q 'prompt_caching' crates/betterlite-python/python/betterlite/_messages/calls.py && test "$(grep -c '^def test_cache_' crates/betterlite-python/tests/test_anthropic_messages.py)" -ge 6 && uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_anthropic_messages.py
+  - id: no-copies
+    why: the gateway still holds the adapter or the host-method copies, or the session still answers its own stand-in hook
+    run: grep -q 'impl CacheFacts for' crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/cache.rs && test -z "$(grep -rnE --exclude-dir=tests 'impl (CacheFacts|ModelFacts) for|MessagesInjection|fn (as_json|raised|resolution|capabilities)\b' crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway)" && test -z "$(grep -rn --exclude-dir=tests 'impl CacheControlHook for MessagesCore' crates/betterlite-python/src)"
+oracle_cases: []
+deviations:
+- what: "The Python async entry anthropic_messages runs the cache hook once, in the handler's pass, where LiteLLM runs it twice (handler.py L275 and L472). The answer differs only when configured cache_control_injection_points place no mark while litellm.enable_anthropic_prompt_caching is True: LiteLLM's second pass then adds the default system and last-turn breakpoints, and betterlite adds none."
+  why: "The second pass is hook re-entry, not a documented default: LiteLLM's sync anthropic_messages_handler gives the same call no defaults, and maybe_inject_cache_control uses the defaults only when no points are configured."
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L271-L277
+out_of_scope:
+- "B1118's entry pipeline on the Python async entry (pre-request hooks, search short-circuits, interceptors and that pipeline's cache pass): B7843 sends both Python entries straight to B1134's public dispatch."
+- "The Python Router's other messages settings, and a prompt caching attribute assigned in code after a Router is built: the router hands core CallSettings::default() (crates/betterlite-sdk/src/router_generic/messages_input.rs L55-L59) and builds its session once, so this task gives that session the environment defaults only."
+- "How the Python package parses LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING at import: B157's env_bool (crates/betterlite-python/python/betterlite/_settings/env.py L40-L49, L108)."
+- "Where the breakpoints go, which defaults apply and how an injection is attributed: B4124 and B4125, unchanged. The prompt-management callback over the same hook: B4126."
+pitfalls:
+- "SessionWire ignores unknown keys, so a key spelled one way in calls.py and another in convert.rs fails without an error: the direct session falls back to the environment defaults and only the test_cache_ tests notice."
+- "Keep the wire keys prompt_caching, enabled and ttl: a Rust field named after the LiteLLM attribute, enable_anthropic_prompt_caching, is 31 characters and breaks the 30-character name limit."
+- "MessagesCore::build is 39 lines today, so resolving the prompt caching settings inline pushes it past the 40-line limit; give that its own function."
+- "Don't read the two environment variables in calls.py at call time the way call_settings reads LITELLM_REASONING_AUTO_SUMMARY (L34): LiteLLM reads them once at import, and betterlite's module attributes already hold that value."
+- "The keys lock is std's Mutex because CacheFacts::supports_prompt_caching is synchronous and holds it for one capability lookup only; a tokio Mutex would need an await there."
+- "Set the module attributes with monkeypatch.setattr on the betterlite module and on the litellm module from importlib.import_module, as test_budget_helpers.py L222-L223 and L566-L568 do, so a True never leaks into the tests that run after it."
+- "The gate counts a moved line as removed and added (git diff --numstat --no-renames), so carry CallFacts, the hook body, as_json and raised over as they are and spend the budget on the Python side and the tests."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
