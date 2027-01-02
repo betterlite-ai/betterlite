@@ -21,10 +21,13 @@ use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::{VideoEntries, video_executors};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use tokio_util::task::TaskTracker;
 
 use super::dispatcher::RouterMessages;
-use super::dispatcher::globals::PackageSettings;
+#[cfg(not(test))]
+use super::dispatcher::globals::PackageSettings as ExecutorSettings;
+// Isolated native tests dispatch mock requests without an installed Python package.
+#[cfg(test)]
+use super::dispatcher::tests::TestSettings as ExecutorSettings;
 use crate::completion::error::SessionError as CompletionError;
 use crate::completion::setup::runtime_config;
 use crate::messages::error::SessionError;
@@ -48,9 +51,7 @@ pub(super) fn generic_executors(
     Ok(Executors {
         messages: Arc::new(RouterMessages {
             core: messages,
-            settings: Arc::new(PackageSettings {
-                tasks: TaskTracker::new(),
-            }),
+            settings: Arc::new(ExecutorSettings::default()),
         }),
         additional,
     })

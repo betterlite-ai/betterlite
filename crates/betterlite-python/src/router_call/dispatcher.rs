@@ -1,13 +1,16 @@
 pub(super) mod globals;
 mod hidden;
-mod tests;
+pub(super) mod tests;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::prompt_cache_accounting::Settings;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
-use betterlite_core::api::messages_native_call::records::{CallSettings, MessagesForwardCall};
+use betterlite_core::api::messages_native_call::records::{
+    CallSettings, DROP_PARAMS_KEY, MessagesForwardCall,
+};
+use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
@@ -51,6 +54,11 @@ impl MessagesDispatcher for RouterMessages {
             .await
             .map_err(|error| MessagesFailure::plain(error.to_string()))?;
         input.settings = settings;
+        if let Some(flag) = input.forwarded.get_mut(DROP_PARAMS_KEY)
+            && let Some(enabled) = normalize_drop_params(Some(flag))
+        {
+            *flag = Json::Bool(enabled);
+        }
         let model = input.request.as_ref().map(|request| request.model.clone());
         let typed_base = input
             .request
