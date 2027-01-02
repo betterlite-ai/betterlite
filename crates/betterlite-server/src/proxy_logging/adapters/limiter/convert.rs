@@ -30,9 +30,20 @@ pub const fn cap_endpoint(endpoint: EndpointType) -> CapEndpoint {
 
 #[must_use]
 pub fn decision_usage(value: Option<&Json>) -> Option<Usage> {
-    let decision = value?;
-    let encoded = serde_json::to_value(decision).ok()?;
-    usage_from_value(&encoded)
+    let Json::Object(fields) = value? else {
+        return None;
+    };
+    let mut usage = serde_json::to_value(fields).ok()?;
+    // Stream assembly serializes an omitted cache count as null.
+    for key in ["prompt_tokens_details", "input_tokens_details"] {
+        if let Some(cached @ JsonValue::Null) = usage
+            .get_mut(key)
+            .and_then(|details| details.get_mut("cached_tokens"))
+        {
+            *cached = JsonValue::from(0_u64);
+        }
+    }
+    serde_json::from_value(usage).ok()
 }
 
 #[must_use]
@@ -40,11 +51,7 @@ pub fn response_usage(response: Option<&Json>) -> Option<Usage> {
     let Json::Object(fields) = response? else {
         return None;
     };
-    let Some(Json::Object(usage)) = fields.get("usage") else {
-        return None;
-    };
-    let encoded = serde_json::to_value(Json::Object(usage.clone())).ok()?;
-    usage_from_value(&encoded)
+    decision_usage(fields.get("usage"))
 }
 
 pub(super) fn usage_from_value(value: &JsonValue) -> Option<Usage> {

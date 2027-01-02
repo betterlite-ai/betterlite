@@ -41,8 +41,18 @@ impl KeyAuthenticator for LimitedKey {
     }
 }
 
+fn chat_with_audio_usage() -> String {
+    let usage = USAGE.replace(
+        r#""usage":{"#,
+        r#""usage":{"prompt_tokens_details":{"audio_tokens":1},"#,
+    );
+    assert_ne!(usage, USAGE);
+    [FIRST, LAST, &usage, DONE].concat()
+}
+
 #[rstest]
 #[case::chat_without_visible_usage(CHAT, CHAT_BODY, [FIRST, LAST, USAGE, DONE].concat(), "[DONE]")]
+#[case::chat_audio_without_cache_count(CHAT, CHAT_BODY, chat_with_audio_usage(), "[DONE]")]
 #[case::nested_response_usage("/v1/responses", RESPONSES_BODY, COMPLETED.to_owned(), "response.completed")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn full_list_charges_stream_once(
