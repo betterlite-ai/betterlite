@@ -1,7 +1,9 @@
 use crate::api::responses_provider_selection::prompting::{PromptFactoryError, PromptRuntimeError};
 use betterlite_logging::humanloop::logger::HumanloopError;
 use betterlite_logging::langfuse_prompt_management::LangfusePromptManagementError as LangfuseError;
-use betterlite_models::generic_prompt_api::error::{PromptCompileError, PromptFetchError};
+use betterlite_models::generic_prompt_api::error::{
+    PromptCompileError, PromptFetchError as FetchError,
+};
 use betterlite_prompts::bitbucket::error::{BitBucketFailure, BitBucketPromptError};
 use betterlite_prompts::bitbucket_prompt_manager::error::ManagerError as BitbucketManager;
 use betterlite_prompts::dotprompt_compilation::compile::{
@@ -131,9 +133,7 @@ const fn compile_status(source: &PromptFactoryError) -> u16 {
         | PromptFactoryError::Admission(_)
         | PromptFactoryError::Generic(PromptCompileError::Fetch {
             source:
-                PromptFetchError::Transport { .. }
-                | PromptFetchError::Status { .. }
-                | PromptFetchError::Parse { .. },
+                FetchError::Transport { .. } | FetchError::Status { .. } | FetchError::Parse { .. },
             ..
         })
         | PromptFactoryError::Humanloop(HumanloopError::SecretRead { .. })
@@ -152,29 +152,18 @@ const fn compile_status(source: &PromptFactoryError) -> u16 {
             ..
         }) => 502,
         PromptFactoryError::GitLab(cause) => gitlab_status(cause),
-        PromptFactoryError::Dotprompt(cause) => dotprompt_status(cause),
+        PromptFactoryError::Dotprompt(cause) => match **cause {
+            DotpromptError::Compile {
+                source: CompileFailure::Render(RenderError::Template { .. }),
+                ..
+            } => 500,
+            DotpromptError::PromptIdRequired | DotpromptError::Compile { .. } => 400,
+        },
         PromptFactoryError::Generic(_)
         | PromptFactoryError::BitBucket(_)
         | PromptFactoryError::Humanloop(_)
         | PromptFactoryError::Langfuse(_)
         | PromptFactoryError::CacheControl(_) => 400,
-    }
-}
-
-const fn dotprompt_status(error: &DotpromptError) -> u16 {
-    match error {
-        DotpromptError::Compile { source, .. } => match source {
-            CompileFailure::Render(RenderError::Template { .. }) => 500,
-            CompileFailure::Render(
-                RenderError::NotFound { .. }
-                | RenderError::Validation(_)
-                | RenderError::TemplateTooLarge
-                | RenderError::OutputTooLarge,
-            )
-            | CompileFailure::Manager(_)
-            | CompileFailure::NotFound { .. } => 400,
-        },
-        DotpromptError::PromptIdRequired => 400,
     }
 }
 
