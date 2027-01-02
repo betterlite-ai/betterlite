@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::env_integer::timeout::RequestTimeout;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
@@ -25,7 +26,7 @@ use super::completion::completion_outcome;
 use super::failure::generic_failure;
 use super::user_config::user_config_router;
 use super::{
-    AgentRoute, AttemptScope, Json, JsonMap, JsonValue, LoggingHandle, LoggingState, RequestMap,
+    AgentRoute, AttemptScope, Json, JsonMap, LoggingHandle, LoggingState, RequestMap,
     RouterRouting, RouterTarget, RouterViews, SPECIFIC_DEPLOYMENT, class_failure, converted,
     plain_error, routed,
 };

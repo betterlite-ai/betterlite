@@ -41,6 +41,13 @@ impl CredentialSources for Issuer {
         NoSources.username_password(record)
     }
 
+    fn default_credential<'call>(
+        &'call self,
+        scope: &'call str,
+    ) -> Option<Arc<dyn CallableTokenProvider + 'call>> {
+        NoSources.default_credential(scope)
+    }
+
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
         NoSources.oidc(input)
     }
