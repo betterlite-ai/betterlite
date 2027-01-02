@@ -39,6 +39,7 @@ pub(crate) enum OwnRoute {
     Rerank,
     Completion,
     Responses,
+    Decisions,
 }
 
 pub(crate) struct OwnCall {
@@ -47,7 +48,7 @@ pub(crate) struct OwnCall {
 }
 
 impl OwnRoute {
-    fn route_type(self) -> RouteType {
+    pub(crate) fn route_type(self) -> RouteType {
         match self {
             Self::ImageGeneration => RouteType::ImageGeneration,
             Self::Moderation => RouteType::Moderation,
@@ -56,6 +57,7 @@ impl OwnRoute {
             Self::Rerank => RouteType::Rerank,
             Self::Completion => RouteType::Completion,
             Self::Responses => RouteType::Responses,
+            Self::Decisions => RouteType::Decisions,
         }
     }
 
@@ -75,6 +77,12 @@ impl OwnRoute {
                 field("input")
                     .or_else(|| field("messages"))
                     .unwrap_or_else(|| text("default-message-value")),
+            ),
+            // the JEV classifier always sends its state as text
+            Self::Decisions => Some(
+                field("state")
+                    .or_else(|| field("input"))
+                    .unwrap_or_else(|| text("")),
             ),
             // the caller wrote the upload's content hash into metadata, as function_setup does
             Self::Transcription => {
@@ -99,7 +107,7 @@ impl OwnRoute {
             .and_then(serde_json::from_value)
             .map_err(OwnCallError::Request)?;
         // the classifier forwards its parent's trusted metadata, which initialize_standard_callback_dynamic_params reads past
-        if matches!(self, Self::Completion | Self::Responses) {
+        if matches!(self, Self::Completion | Self::Responses | Self::Decisions) {
             for slot in [privacy.litellm_metadata.as_mut(), privacy.metadata.as_mut()]
                 .into_iter()
                 .flatten()

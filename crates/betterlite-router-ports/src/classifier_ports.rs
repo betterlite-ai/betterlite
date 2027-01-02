@@ -1,4 +1,5 @@
 pub mod error;
+pub mod jev;
 mod reply;
 mod request;
 mod tests;
@@ -16,6 +17,7 @@ use betterlite_router::classifier_verdict::call::RequestKwargs;
 use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
 };
+use betterlite_router::two_solver_classifier::call::{SolverCall, SolverCompletion};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -114,6 +116,14 @@ impl CapabilityCompletion for RouterClassifier {
     ) -> Result<ClassifierReply, ClassifierCallError> {
         let format = response_format(call.response_format);
         let view = call_view!(call, &format, Some(call.max_output_tokens));
+        call_classifier_model(self.router.as_ref(), &view).await
+    }
+}
+
+#[async_trait]
+impl SolverCompletion for RouterClassifier {
+    async fn complete(&self, call: &SolverCall) -> Result<ClassifierReply, ClassifierCallError> {
+        let view = call_view!(call, &call.response_format, Some(call.max_output_tokens));
         call_classifier_model(self.router.as_ref(), &view).await
     }
 }

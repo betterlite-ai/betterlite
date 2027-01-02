@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::future::{Future, ready};
+use betterlite_core::api::responses_ws_frame_policy::RequestData;
+use std::mem::take;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -11,31 +11,32 @@ use betterlite_http::websocket_client::connection::{
 use betterlite_http::websocket_client::error::WebSocketClientError;
 use betterlite_logging::python_json::dumps;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::responses_shapes::websocket::{
-    PresidioGuardrailCallback, ResponsesWebSocketMessage,
-};
-use serde_json::value::RawValue;
+use betterlite_openai::api::responses_shapes::websocket::ResponsesWebSocketMessage;
 use tokio::{sync::Mutex, time::timeout};
 
-pub(super) struct Backend {
+pub(super) struct Backend<'data> {
+    pub(super) shared: OnceLock<&'data Mutex<RequestData>>,
+    pub(super) pending: Mutex<RequestData>,
     sender: WebSocketSender,
     receiver: Mutex<WebSocketReceiver>,
     pub(super) first: Option<String>,
     sent: AtomicBool,
 }
 
-impl From<WebSocketConnection> for Backend {
+impl From<WebSocketConnection> for Backend<'_> {
     fn from(connection: WebSocketConnection) -> Self {
         Self {
             sender: connection.sender,
             receiver: Mutex::new(connection.receiver),
+            shared: OnceLock::new(),
+            pending: Mutex::default(),
             first: None,
             sent: AtomicBool::new(false),
         }
     }
 }
 
-impl NativeWsBackend for Backend {
+impl NativeWsBackend for Backend<'_> {
     type Error = WebSocketClientError;
 
     async fn recv_raw(&self) -> Result<ResponsesWebSocketMessage, BackendError<Self::Error>> {
@@ -53,6 +54,13 @@ impl NativeWsBackend for Backend {
     }
 
     async fn send<'call>(&'call self, message: &'call str) -> Result<(), Self::Error> {
+        // Masking borrows the session data. Publish its tokens once the relay releases the lock, before the provider can reply.
+        let changes = take(&mut *self.pending.lock().await);
+        if !changes.is_empty()
+            && let Some(data) = self.shared.get()
+        {
+            data.lock().await.extend(changes);
+        }
         // Only a rewritten first frame goes through json.dumps. Preserve client formatting otherwise.
         let rendered =
             if !self.sent.swap(true, Ordering::Relaxed) && self.first.as_deref() != Some(message) {
@@ -72,25 +80,5 @@ impl NativeWsBackend for Backend {
         timeout(Duration::from_secs(30), self.sender.close(1000, ""))
             .await
             .map_err(|_elapsed| WebSocketClientError::Timeout)?
-    }
-}
-
-// B943 needs a callback type even when there are no Presidio callbacks.
-pub(super) struct NoGuard;
-
-impl PresidioGuardrailCallback for NoGuard {
-    type Error = Infallible;
-    type Settings = Infallible;
-    fn presidio_settings(&self, _data: &BTreeMap<String, Box<RawValue>>) -> Option<Self::Settings> {
-        None
-    }
-    fn check_pii<'call>(
-        &'call self,
-        text: &'call str,
-        _output_parse_pii: bool,
-        _presidio_config: Option<&'call Self::Settings>,
-        _request_data: &'call BTreeMap<String, Box<RawValue>>,
-    ) -> impl Future<Output = Result<String, Self::Error>> + Send + 'call {
-        ready(Ok(text.to_owned()))
     }
 }

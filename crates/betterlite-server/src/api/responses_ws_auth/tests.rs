@@ -27,7 +27,8 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes::tests::{empty_config, state_for};
 
-mod network;
+pub(super) mod network;
+mod router_walk;
 mod wiring;
 
 const FLAT: &str = r#"{"type":"response.create","model":"gpt-4o","extra":"keep"}"#;
@@ -58,7 +59,7 @@ enum Mode {
 }
 
 #[derive(Default)]
-struct Trace {
+pub(super) struct Trace {
     events: Mutex<Vec<Event>>,
     data: Mutex<Object>,
     mode: Mode,
@@ -96,7 +97,7 @@ impl Trace {
             .unwrap();
         let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
         Box::pin(gateway.session(
-            self.as_ref(),
+            Arc::<Self>::clone(self),
             request.into_parts().0,
             auth,
             query.map(str::to_owned),
@@ -151,7 +152,7 @@ impl Socket for Trace {
             Ok(())
         }
     }
-    async fn close(&self, code: u16, reason: &'static str) {
+    async fn close(&self, code: u16, reason: &str) {
         self.record(Event::Close(code, reason.to_owned()));
     }
 }
@@ -171,7 +172,7 @@ impl Services for Trace {
         }
         Ok(())
     }
-    async fn route_request(&self, call: &Call<'_>) -> Result<Option<Failure>, Failure> {
+    async fn route_request(&self, call: &Call) -> Result<Option<Failure>, Failure> {
         assert_eq!(call.route_type, RouteType::ResponsesWebsocket);
         assert_eq!(call.data.get("first_message").unwrap(), &self.text);
         *self.data.lock().unwrap() = call.data.clone();
@@ -190,7 +191,7 @@ impl Services for Trace {
             Mode::Slow | Mode::Broken | Mode::Disconnect | Mode::Normal | Mode::Denied => Ok(None),
         }
     }
-    async fn failed(&self, call: &mut Call<'_>, failure: &Failure) {
+    async fn failed(&self, call: &mut Call, failure: &Failure) {
         assert_eq!(call.data.get("first_message").unwrap(), &self.text);
         self.record(Event::Hook(failure.message.clone()));
     }

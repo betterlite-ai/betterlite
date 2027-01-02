@@ -17,13 +17,17 @@ use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
-use betterlite_server::routing::strategy_registration::{LiveStrategies, catalog as strategies};
+use betterlite_server::routing::strategy_registration::{
+    LiveStrategies, catalog as strategies, catalog_work,
+};
 use betterlite_server::state::shared::StrategiesSlot;
 use jiff::tz::TimeZoneDatabase;
 use thiserror::Error;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::block_in_place;
+use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use super::ports::{DeploymentRouter, RouterBuild};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
@@ -36,7 +40,7 @@ mod tests;
 #[derive(Debug, Error)]
 enum UpsertError {
     #[error("strategy admission failed: {0}")]
-    Rejected(#[source] strategies::CatalogError),
+    Rejected(#[from] strategies::CatalogError),
     #[error(transparent)]
     Invalid(#[from] InvalidDeployment),
     #[error(transparent)]
@@ -70,18 +74,76 @@ impl Admission {
     }
 }
 
-// The synchronous port has to finish a write in order. Let the proxy runtime hand off its worker while it runs.
-fn reconcile<T, F>(write: F) -> T
-where
-    F: FnOnce() -> T,
-{
+fn upsert_target(
+    port: &HandleRouter,
+    deployment: JsonObject,
+) -> Result<Option<(Arc<ProxyRouter>, DeploymentSpec)>, UpsertError> {
+    let Some(parts) = split_deployment(deployment) else {
+        return Ok(None);
+    };
+    let spec = DeploymentSpec::new(
+        parts.model_name,
+        parts.litellm_params,
+        parts.model_info,
+        parts.extra,
+        || Uuid::new_v4().to_string(),
+    )?;
+    let Some(router) = port.handle.get() else {
+        let id = spec.id().unwrap_or_default();
+        tracing::debug!(id, "no router is installed; skipping the deployment upsert");
+        return Ok(None);
+    };
+    Ok(Some((router, spec)))
+}
+
+async fn upsert_row(port: &HandleRouter, deployment: JsonObject) -> Result<bool, UpsertError> {
+    let Some((router, spec)) = upsert_target(port, deployment)? else {
+        return Ok(false);
+    };
+    let mut admission = Admission::default();
+    if let Some(live) = port.strategies.get() {
+        admission.strategies =
+            strategies::Admission::prefetch(live, &router.catalog_snapshot(), &spec).await?;
+    }
+    let owned = port.clone();
+    let commit = move || catalog::commit_upsert(&owned, &router, spec, admission);
+    match &port.tasks {
+        Some(tasks) => catalog_work(tasks, commit).await?,
+        None => reconcile(commit),
+    }
+}
+
+fn commit_immediate(
+    port: &HandleRouter,
+    router: &ProxyRouter,
+    spec: DeploymentSpec,
+) -> Result<bool, UpsertError> {
+    let mut admission = Admission::default();
+    if let Some(live) = port.strategies.get() {
+        let Some(ready) =
+            strategies::Admission::immediate(live, &router.catalog_snapshot(), &spec)?
+        else {
+            tracing::warn!("the deployment needs asynchronous secret resolution; skipping it");
+            return Ok(false);
+        };
+        admission.strategies = ready;
+    }
+    catalog::commit_upsert(port, router, spec, admission)
+}
+
+fn upsert_failed(error: UpsertError) -> bool {
+    tracing::warn!(%error, "the deployment could not be upserted");
+    false
+}
+
+// A catalog write must finish in order. Let the proxy runtime hand off its worker while it runs.
+fn reconcile<T, F: FnOnce() -> T>(write: F) -> T {
     if Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
     {
-        block_in_place(write)
-    } else {
-        write()
+        return block_in_place(write);
     }
+    write()
 }
 
 // Boot installs the catalog before the server can build strategies over it.
@@ -91,9 +153,11 @@ pub struct RouterSlots<'slots> {
     pub strategies: &'slots StrategiesSlot,
 }
 
+#[derive(Clone)]
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
     strategies: StrategiesSlot,
+    pub(crate) tasks: Option<TaskTracker>,
     // Database overrides can change between syncs, so each operation needs a fresh snapshot.
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
@@ -113,6 +177,7 @@ impl HandleRouter {
         Self {
             handle: Arc::clone(slots.handle),
             strategies: Arc::clone(slots.strategies),
+            tasks: None,
             environment,
             secrets,
             timezones,
@@ -162,10 +227,11 @@ impl DeploymentRouter for HandleRouter {
     }
 
     fn upsert_deployment(&self, deployment: JsonObject) -> bool {
-        reconcile(|| catalog::upsert_live(self, deployment)).unwrap_or_else(|error| {
-            tracing::warn!(%error, "the deployment could not be upserted");
-            false
-        })
+        catalog::upsert_live(self, deployment).unwrap_or_else(upsert_failed)
+    }
+
+    async fn upsert_row(&self, deployment: JsonObject) -> bool {
+        upsert_row(self, deployment).await.unwrap_or_else(upsert_failed)
     }
 
     fn delete_deployment(&self, id: &str) {

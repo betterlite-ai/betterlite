@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use super::bedrock_scope::Stream;
 use async_trait::async_trait;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::source::{
@@ -628,6 +629,7 @@ impl ProviderClass for TestRuntimeError {
 
 #[derive(Default)]
 pub(super) struct TestRuntime {
+    pub(super) stream: Option<Stream>,
     configs: Mutex<Vec<RuntimeConfig>>,
 }
 
@@ -644,6 +646,10 @@ impl RealtimeRuntime for TestRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(config);
+        if let Some(stream) = self.stream {
+            let client: Box<dyn RealtimeClient<Error = TestRuntimeError>> = Box::new(stream);
+            return ready(Ok(client));
+        }
         ready(Err(StreamError {
             message: String::from("the test runtime does not connect"),
             source: None,
@@ -664,6 +670,7 @@ impl TestRuntime {
 
 #[derive(Default)]
 pub(super) struct TestResolver {
+    pub(super) missing: bool,
     regions: Mutex<Vec<String>>,
     settings: Mutex<Vec<AwsSettings>>,
 }
@@ -682,6 +689,9 @@ impl RealtimeCredentials for TestResolver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(settings.clone());
+        if self.missing {
+            return ready(Ok(None));
+        }
         ready(Ok(Some(Credentials {
             access_key_id: SecretString::from("test-access-key"),
             secret_access_key: SecretString::from("test-secret-key"),
@@ -847,6 +857,7 @@ impl Fixture {
             verification: self.verification.clone(),
             max_message_size_bytes: MAX_MESSAGE_SIZE,
             cancellation: self.cancellation.clone(),
+            bedrock_scope: Arc::default(),
             bedrock_runtime: &self.runtime,
             bedrock_credentials: &self.resolver,
             ids: Box::new(UuidV4),

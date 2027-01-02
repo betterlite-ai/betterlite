@@ -64,6 +64,7 @@ pub(crate) fn session_deps<'deps>(
         verification: session.verification.clone(),
         max_message_size_bytes: session.max_message_size_bytes,
         cancellation,
+        bedrock_scope: Arc::default(),
         bedrock_runtime: &session.bedrock_runtime,
         bedrock_credentials: &session.bedrock_credentials,
         ids: Box::new(UuidV4),

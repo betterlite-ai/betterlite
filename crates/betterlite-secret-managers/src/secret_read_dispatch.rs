@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
+use tokio::time::Instant;
 
-use crate::custom_interface::CustomSecretManager;
+use crate::custom_interface::{CustomParams, CustomSecretManager};
+use crate::secret_contracts::stored_keys::{StoredKeyMap, StoredKeyWriter};
 use crate::secret_types::KeyManagementSystem;
 use error::SecretDispatchError;
 use protocols::{
@@ -67,11 +70,45 @@ impl SecretManagerClient {
     }
 }
 
+pub(crate) enum ReadMode {
+    Standard,
+    Bounded(Instant),
+}
+
+pub(crate) struct ReadOptions<'settings> {
+    pub(crate) settings: Option<&'settings SecretManagerSettings>,
+    pub(crate) mode: ReadMode,
+    pub(crate) writer: Option<&'settings dyn StoredKeyWriter>,
+}
+
+#[must_use]
+pub fn custom_parameters(params: &CustomParams) -> StoredKeyMap {
+    params
+        .iter()
+        .map(|(name, value)| (name.clone(), JsonValue::from(value)))
+        .collect()
+}
+
 pub async fn get_secret_from_manager(
     client: &SecretManagerClient,
     key_manager: Option<KeyManagementSystem>,
     secret_name: &str,
     settings: Option<&SecretManagerSettings>,
+    environment: &BTreeMap<String, String>,
+) -> Result<Option<SecretString>, SecretDispatchError> {
+    let options = ReadOptions {
+        settings,
+        mode: ReadMode::Standard,
+        writer: None,
+    };
+    read(client, key_manager, secret_name, options, environment).await
+}
+
+pub(crate) async fn read<'read>(
+    client: &SecretManagerClient,
+    key_manager: Option<KeyManagementSystem>,
+    secret_name: &'read str,
+    options: ReadOptions<'read>,
     environment: &BTreeMap<String, String>,
 ) -> Result<Option<SecretString>, SecretDispatchError> {
     // LiteLLM matches the Azure client's own class name as well as the configured system
@@ -94,14 +131,14 @@ pub async fn get_secret_from_manager(
         }
         Some(KeyManagementSystem::AwsKms) => aws_kms::read(client, secret_name, environment).await,
         Some(KeyManagementSystem::AwsSecretManager) => {
-            aws_secrets::read(client, secret_name, settings, environment).await
+            aws_secrets::read(client, secret_name, options.settings, environment).await
         }
         Some(KeyManagementSystem::GoogleSecretManager) => {
             google_secrets::read(client, secret_name).await
         }
         Some(KeyManagementSystem::HashicorpVault) => vault::read(client, secret_name).await,
         Some(KeyManagementSystem::Cyberark) => cyberark::read(client, secret_name).await,
-        Some(KeyManagementSystem::Custom) => custom::read(client, secret_name, settings).await,
+        Some(KeyManagementSystem::Custom) => custom::read(client, secret_name, options).await,
         Some(KeyManagementSystem::Local) => Ok(local::read(environment, secret_name)),
         // LiteLLM's else branch treats a key manager it does not know as the Infisical default
         None => infisical::read(client, secret_name).await,

@@ -8,12 +8,15 @@ use crate::capability_forecast::error::ForecastError;
 use crate::complexity_adaptive_placement::error::AdaptivePlacementError;
 use crate::complexity_config::error::ComplexityConfigError;
 use crate::complexity_scoring::error::ScoringError;
+use crate::jev_classifier::settings::SettingsError as JevSettingsError;
 use crate::llm_classifier::error::ClassifierError;
 use crate::quality_router::error::QualityRouterError;
 use crate::semantic_router::index::RouteIndexError;
+use crate::strategy_registration::complexity::gateway::GatewayError;
 use crate::tier_artifact_predictor::error::PredictorError;
 use crate::tier_definitions::checks::ClassifierKind;
 use crate::two_solver_classifier::error::TwoSolverError;
+use crate::two_solver_classifier::settings::SettingsError as SolverSettingsError;
 
 #[derive(Debug, Error)]
 pub enum RegistrationError {
@@ -63,6 +66,16 @@ pub enum RegistrationError {
     Classifier(#[from] ClassifierError),
     #[error(transparent)]
     TwoSolver(#[from] TwoSolverError),
+    #[error(transparent)]
+    SolverSettings(#[from] SolverSettingsError),
+    #[error(transparent)]
+    JevSettings(#[from] JevSettingsError),
+    #[error("classifier_type {} cannot be built: {source}", .kind.name())]
+    Gateway {
+        kind: ClassifierKind,
+        #[source]
+        source: GatewayError,
+    },
     #[error(transparent)]
     Capability(#[from] CapabilityError),
     #[error(transparent)]

@@ -214,7 +214,7 @@ pub(super) async fn add_deployments(
     )
     .await?;
     for deployment in deployments {
-        let _added = sync.ports.router.upsert_deployment(deployment);
+        let _added = sync.ports.router.upsert_row(deployment).await;
     }
     Ok(())
 }

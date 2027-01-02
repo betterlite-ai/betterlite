@@ -1,4 +1,6 @@
+use super::attempt::RealtimeAttempt;
 use super::settings::settings;
+use aws_credential_types::provider::error::CredentialsError::CredentialsNotLoaded;
 use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -9,7 +11,6 @@ use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError, Verification};
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
 use betterlite_core::api::realtime_connect::dispatch::arealtime;
 use betterlite_core::api::realtime_connect::token::VertexTokenError;
 use betterlite_core::api::realtime_connect::{
@@ -17,22 +18,19 @@ use betterlite_core::api::realtime_connect::{
 };
 use betterlite_core::api::realtime_session_logging::queue::{RealtimeLogJob, RealtimeLogQueue};
 use betterlite_core::api::realtime_session_logging::{
-    PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts,
+    PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts, Settlement,
 };
 use betterlite_core::api::realtime_websocket_dialer::WebSocketDialer;
 use betterlite_env::{EnvError, flag};
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::aws_duplex::AwsDuplexClient;
-use betterlite_http::aws_sources::SourceError;
+use betterlite_http::aws_sources::SourceError::{MissingProvider, Provider as AwsProvider};
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::ports::SuccessCost;
 use betterlite_logging::payload::emit::{EmitSettings, PRINT_PAYLOAD_ENV, StdoutEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::worker::{LoggingWorker, WorkerError, WorkerSettings};
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::realtime_provider_configs::arm::RealtimeProviderConfig;
 use betterlite_provider::api::realtime_provider_configs::{
     ProviderRealtimeConfigs, ProviderRealtimeSettings,
@@ -46,11 +44,9 @@ use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::app::inference::router_routing::realtime::RequestCallsError;
-use crate::app::inference::router_routing::selection::SelectionError;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::server::logging_start::SuccessInputsError;
@@ -70,12 +66,8 @@ pub(super) enum RelayError {
     Connect(#[from] RealtimeConnectError<VertexTokenError>),
     #[error(transparent)]
     Session(#[from] RealtimeSessionError),
-    #[error(transparent)]
-    Calls(#[from] RequestCallsError),
-    #[error(transparent)]
-    Selection(#[from] SelectionError),
-    #[error(transparent)]
-    Data(#[from] serde_json::Error),
+    #[error("missing websocket router calls")]
+    MissingCalls,
 }
 
 pub(super) struct Provider {
@@ -104,7 +96,7 @@ impl Provider {
             schema: sections.vertex_schema_shaping.clone(),
             defer_setup: config.litellm_settings.gemini_live_defer_setup,
         });
-        let (lifecycle, redactor) = logging(server)?;
+        let (lifecycle, redactor) = logging(server, None)?;
         let dispatch = ProviderRealtimeDispatch {
             configs: Arc::new(configs),
             tokens: Arc::new(vertex_credential_cache(server)),
@@ -132,15 +124,24 @@ impl Provider {
 
     pub(super) async fn run(
         &self,
-        server: &ServerState,
-        client: ClientHandle,
+        attempt: &RealtimeAttempt,
         mut state: LoggingState,
         call: &RealtimeConnectCall<'_>,
-    ) -> Result<(RealtimeLoggingObject, Result<(), RealtimeSessionError>), RelayError> {
-        let connection = self.connect(server, &mut state, call).await?;
+        shared: &Mutex<LoggingState>,
+    ) -> Option<(LoggingState, Result<(), RelayError>)> {
+        let server = &attempt.server;
+        let connection = match self.connect(server, &mut state, call).await {
+            Ok(connection) => connection,
+            Err(error) => return Some((state, Err(error))),
+        };
         let trace_id = state.litellm_trace_id.clone();
-        let worker = Arc::new(LoggingWorker::start(WorkerSettings::default())?);
-        let (logging, ports) = self.log_ports(server, state, &worker);
+        let worker = match LoggingWorker::start(WorkerSettings::default()) {
+            Ok(worker) => Arc::new(worker),
+            Err(error) => return Some((state, Err(RelayError::Worker(error)))),
+        };
+        let (object, ports) = self.log_ports(server, state, &worker);
+        let logging = &object;
+        let _settlement = Settlement { logging, shared };
         let context = Relay {
             server,
             provider: self,
@@ -148,7 +149,7 @@ impl Provider {
             credentials: Chain(&server.shared.aws_credentials),
             runtime: SdkRuntime::new(AwsDuplexClient::from_proxied(&server.shared.http)),
         };
-        let deps = context.deps(client, ports);
+        let deps = context.deps(attempt, ports);
         let outcome = Box::pin(run_realtime_session(
             connection,
             self.dispatch.configs.as_ref(),
@@ -156,7 +157,7 @@ impl Provider {
         ))
         .await;
         let _report = worker.stop().await;
-        Ok((logging, outcome))
+        Some((logging.take_state()?, outcome.map_err(RelayError::Session)))
     }
 
     async fn connect(
@@ -164,22 +165,17 @@ impl Provider {
         server: &ServerState,
         state: &mut LoggingState,
         call: &RealtimeConnectCall<'_>,
-    ) -> Result<RealtimeConnection<RealtimeProviderConfig>, RealtimeConnectError<VertexTokenError>>
-    {
-        let resolution = ResolutionContext {
-            catalog: &server.shared.model_cost.load().catalog,
-            known_model_names: &self.known,
-            custom_providers: &BTreeSet::new(),
-            environment: &self.dispatch.environment,
-            registry: JSONProviderRegistry::load(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-        };
+    ) -> Result<RealtimeConnection<RealtimeProviderConfig>, RelayError> {
+        let shared = &server.shared;
+        let calls = shared.router_calls.get().ok_or(RelayError::MissingCalls)?;
+        let rows = &calls.picker.rows;
+        let snapshot = rows.model_cost.load();
+        let resolution = rows.context(&snapshot, &self.known, &self.dispatch.environment);
         let sources = ConnectSources {
             settings: &self.settings,
             secrets: &server.shared.live_secrets,
         };
-        arealtime(&self.dispatch, sources, state, &resolution, call).await
+        Ok(arealtime(&self.dispatch, sources, state, &resolution, call).await?)
     }
 
     fn log_ports(
@@ -210,7 +206,10 @@ impl Provider {
     }
 }
 
-fn logging(server: &ServerState) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), RelayError> {
+pub(crate) fn logging(
+    server: &ServerState,
+    cost: Option<Arc<dyn SuccessCost>>,
+) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), SuccessInputsError> {
     let ports = failure_runtime(server)?;
     let print = server
         .shared
@@ -234,7 +233,7 @@ fn logging(server: &ServerState) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>
         emitter: Arc::new(StdoutEmitter {
             settings: EmitSettings::from_env(print),
         }),
-        cost: None,
+        cost,
     });
     Ok((Arc::new(lifecycle), ports.redactor))
 }
@@ -250,7 +249,7 @@ struct Relay<'call> {
 impl Relay<'_> {
     fn deps(
         &self,
-        client: ClientHandle,
+        attempt: &RealtimeAttempt,
         logging: RealtimeLoggingPorts,
     ) -> RealtimeSessionDeps<'_, Infallible, SdkRuntime, Chain<'_>> {
         let sections = &self.server.config.sections;
@@ -258,7 +257,7 @@ impl Relay<'_> {
             dialer: Arc::new(WebSocketDialer {
                 proxy: Arc::clone(&self.server.shared.http.policy),
             }),
-            client,
+            client: attempt.client.clone(),
             logging_session_id: self.session_id,
             logged_event_types: (*sections.realtime_session_state.logged_real_time_event_types)
                 .clone(),
@@ -268,6 +267,7 @@ impl Relay<'_> {
             verification: self.provider.verification.clone(),
             max_message_size_bytes: sections.openai_realtime.max_message_size_bytes,
             cancellation: CancellationToken::new(),
+            bedrock_scope: Arc::clone(&attempt.bedrock_scope),
             bedrock_runtime: &self.runtime,
             bedrock_credentials: &self.credentials,
             ids: Box::new(UuidV4),
@@ -286,7 +286,10 @@ impl RealtimeCredentials for Chain<'_> {
     ) -> Result<Option<Credentials>, CredentialError> {
         match self.0.resolve_with_region(settings, Some(region)).await {
             Ok(credentials) => Ok(Some(credentials)),
-            Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
+            Err(
+                CredentialError::MissingCredentials
+                | CredentialError::Source(MissingProvider | AwsProvider(CredentialsNotLoaded(_))),
+            ) => Ok(None),
             Err(error) => Err(error),
         }
     }

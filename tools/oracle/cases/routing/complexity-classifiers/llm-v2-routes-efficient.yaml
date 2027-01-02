@@ -1,0 +1,55 @@
+# An llm_v2 forecast inside max_quality_gap sends the chat to the efficient tier; the classifier call carries max_tokens 1024 and the json_schema format.
+name: complexity-classifiers-llm-v2-routes-efficient
+config: |
+  general_settings:
+    master_key: sk-oracle-master
+  model_list:
+    - model_name: smart
+      model_info: {id: smart-id}
+      litellm_params:
+        model: auto_router/complexity_router
+        complexity_router_config:
+          tiers: {SIMPLE: fast, MEDIUM: strong}
+          classifier_type: llm_v2
+          classifier_llm_config: {model: judge, timeout_ms: 10000}
+          llm_v2_config: {efficient_tier: SIMPLE, capable_tier: MEDIUM, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: 0.1}
+    - model_name: fast
+      model_info: {id: fast-id}
+      litellm_params: {model: openai/gpt-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key, timeout: 30}
+    - model_name: strong
+      model_info: {id: strong-id}
+      litellm_params: {model: openai/gpt-strong-upstream, api_base: "{{upstream}}", api_key: oracle-key, timeout: 30}
+    - model_name: judge
+      model_info: {id: judge-id}
+      litellm_params: {model: openai/gpt-judge-upstream, api_base: "{{upstream}}", api_key: judge-key, timeout: 30}
+  router_settings: {num_retries: 0, retry_after: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer sk-oracle-master, x-litellm-call-id: oracle-call-llm-v2-routes-efficient}
+  body: {model: smart, messages: [{role: user, content: Refactor the parser so the lexer and the grammar share one token table.}]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-judge
+      object: chat.completion
+      created: 1700000007
+      model: gpt-judge-upstream
+      choices: [{index: 0, message: {role: assistant, content: '{"crux":"the crux","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient fails","p_solve":0.9},"capable":{"likely_failure":"capable fails","p_solve":0.95}}}'}, finish_reason: stop}]
+      usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-tier
+      object: chat.completion
+      created: 1700000007
+      model: gpt-fast-upstream
+      choices: [{index: 0, message: {role: assistant, content: routed by the classifier}, finish_reason: stop}]
+      usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

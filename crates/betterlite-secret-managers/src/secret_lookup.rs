@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::secret_helpers::{SecretManagerReadState, manager_read_is_enabled};
+use crate::secret_read_dispatch::ReadMode;
 use error::SecretLookupError;
 use manager::ManagerState;
 use manager::SharedManager;
@@ -130,7 +131,22 @@ impl SecretLookup {
     }
 
     pub async fn resolve(&self, request: SecretRequest<'_>) -> SecretResult {
-        let SecretRequest { source, env, name } = request;
+        self.resolve_with_mode(
+            request.source,
+            request.env,
+            request.name,
+            ReadMode::Standard,
+        )
+        .await
+    }
+
+    async fn resolve_with_mode<'request>(
+        &self,
+        source: ManagerSource<'request>,
+        env: &'request Environment,
+        name: &'request str,
+        mode: ReadMode,
+    ) -> SecretResult {
         let resolved_name = os_environ::resolve(name);
         if let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) {
             return oidc::read(self, env, &resolved_name, oidc_name).await;
@@ -156,7 +172,7 @@ impl SecretLookup {
             })
         });
         if let Some(manager) = managed {
-            return Ok(manager::read(manager, env, &resolved_name).await);
+            return Ok(manager::read(manager, env, &resolved_name, mode).await);
         }
         Ok(env
             .get(&resolved_name)
