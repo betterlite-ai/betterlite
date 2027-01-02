@@ -385,7 +385,10 @@ def test_cache_async_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
     with MessagesServer() as server:
         ours = asyncio.run(
-            anthropic_messages(**common_call(server.url), cache_control_injection_points=USER_POINTS)
+            anthropic_messages(
+                **common_call(server.url),
+                cache_control_injection_points=USER_POINTS,
+            )
         )
         call = reference_call(server.url)
         call["cache_control_injection_points"] = USER_POINTS

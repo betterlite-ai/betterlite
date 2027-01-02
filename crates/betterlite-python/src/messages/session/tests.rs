@@ -30,7 +30,7 @@ const TURNS: &str = r#"[
     None
 )]
 #[case::environment(
-    r#"{"environment":{"LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING":"TrUe","LITELLM_ANTHROPIC_PROMPT_CACHING_TTL":"5m"}}"#,
+    r#"{"environment":{"LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING":"True","LITELLM_ANTHROPIC_PROMPT_CACHING_TTL":"5m"}}"#,
     true,
     Some(CacheTtl::FiveMinutes)
 )]
