@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::str;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
@@ -33,10 +33,12 @@ use super::chat::analysis_scope;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::budget_services::BudgetReleaser;
 use crate::state::ServerState;
-use crate::virtual_key_auth::internal_job::{self, Authorized, Job, JobClient};
+use crate::virtual_key_auth::internal_job::{self, Authorized, InternalJobError, Job, JobClient};
 
 // 16 MiB: a non-streaming completion capped at 4096 tokens, or an error envelope, stays far below this
 pub(crate) const ANSWER_LIMIT: usize = 16_777_216;
+
+type KeySlot = ReservationSlot<ReservationHandle>;
 
 #[derive(Deserialize)]
 struct ErrorFields {
@@ -119,14 +121,14 @@ pub struct Identities {
 
 impl Identities {
     pub fn park(&self, request: &InternalRequest, authorized: Authorized) {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&self.held);
         // an entry whose worker request ended without a chat call is dropped here, so the list only holds live requests
         held.retain(|(owner, _)| owner.strong_count() > 0);
         held.push((Arc::downgrade(&request.privacy.0), authorized));
     }
 
     pub fn take(&self, request: &InternalRequest) -> Option<Authorized> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&self.held);
         let position = held.iter().position(|(owner, _)| {
             owner
                 .upgrade()
@@ -178,7 +180,6 @@ impl JobAuthorizer {
     ) -> Result<Authorized, BillingError> {
         let request_data: JsonObject = serde_json::from_slice(&request.body)
             .map_err(|error| BillingError::Request(RequestBuildError::Body(error)))?;
-        let key_hash = SecretString::from(key_id.to_owned());
         let master = self
             .server
             .config
@@ -189,7 +190,7 @@ impl JobAuthorizer {
         let headers = header_map(request)?;
         let uri = internal_uri(request)?;
         let job = Job {
-            key_hash: &key_hash,
+            key_hash: &SecretString::from(key_id.to_owned()),
             request_data,
             uri: &uri,
             headers: &headers,
@@ -205,27 +206,30 @@ impl JobAuthorizer {
             .await
         {
             Ok(authorized) => Ok(authorized),
-            Err(error) => Err(admission_error(*error.failure).await),
+            Err(error) => Err(admission_error(error).await),
         }
     }
 }
 
-async fn admission_error(failure: StageFailure) -> BillingError {
+async fn admission_error(error: InternalJobError) -> BillingError {
+    let failure = *error.failure;
     if let StageFailure::ResolvedKey(failed) = &failure
         && matches!(failed.source.as_ref(), AuthFailure::BudgetExceeded { .. })
     {
         return BillingError::BudgetExceeded;
     }
-    // Preflight runs before the protected authorization block. Central checks already raised a proxy exception.
-    if let StageFailure::AuthRequestPolicy(error) = failure {
-        return BillingError::Http {
-            status: error.code.parse().unwrap_or(500),
-            detail: error.message,
-        };
-    }
-    if let StageFailure::AuthAdmission(exception) = failure {
+    if let StageFailure::AuthRequestPolicy(exception) | StageFailure::AuthAdmission(exception) =
+        failure
+    {
+        let status = exception.code.parse().unwrap_or(500);
+        if error.http_detail {
+            return BillingError::Http {
+                status,
+                detail: exception.message,
+            };
+        }
         return BillingError::Proxy {
-            status: exception.code.parse().unwrap_or(500),
+            status,
             exception,
             call_id: None,
         };
@@ -242,11 +246,8 @@ impl InternalAuthorizer for JobAuthorizer {
         _data: &AnalysisBody<'_>,
     ) -> Result<(), BillingError> {
         let mut context = Context::current();
-        if context
-            .get::<ReservationSlot<ReservationHandle>>()
-            .is_none()
-        {
-            context = context.with_value(ReservationSlot::<ReservationHandle>::default());
+        if context.get::<KeySlot>().is_none() {
+            context = context.with_value(KeySlot::default());
         }
         let admission = self.admit(key_id, request);
         let authorized = analysis_scope(&self.server, request, context, admission).await?;
@@ -267,7 +268,7 @@ pub struct BudgetRelease {
 impl ReservationRelease for BudgetRelease {
     async fn release(&self, reservation: &ReservationHandle) {
         // A mounted worker already has a cancellation-safe tracked release, awaited before the response.
-        if let Some(slot) = Context::current().get::<ReservationSlot<ReservationHandle>>()
+        if let Some(slot) = Context::current().get::<KeySlot>()
             && let Some(live) = lock(&slot.0).as_ref()
             && Arc::ptr_eq(&live.0, &reservation.0)
         {

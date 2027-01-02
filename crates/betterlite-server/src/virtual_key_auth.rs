@@ -37,7 +37,7 @@ use betterlite_auth::auth_errors::request_state::{
     DeferredBody, RequestTelemetry, SpanRequest, ensure_parent_span, read_body_deferred,
 };
 use betterlite_auth::auth_request_policy::ip::RequestProvenance;
-use betterlite_auth::auth_request_policy::policy::{PreDbRequest, pre_db_read_auth_checks};
+use betterlite_auth::auth_request_policy::policy::{self, PolicyError, PreDbRequest};
 use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
@@ -221,7 +221,7 @@ pub(super) struct Preflight<'request> {
     pub(super) body: &'request JsonObject,
     pub(super) bytes: &'request [u8],
 }
-pub(super) fn preflight(preflight: Preflight<'_>) -> Result<(), StageFailure> {
+pub(super) fn preflight(preflight: Preflight<'_>) -> Result<(), PolicyError> {
     let slot = &preflight.state.auth_request_policy;
     let content_length = header_text(preflight.headers, header::CONTENT_LENGTH.as_str());
     let forwarded_for = header_text(preflight.headers, "x-forwarded-for");
@@ -245,8 +245,13 @@ pub(super) fn preflight(preflight: Preflight<'_>) -> Result<(), StageFailure> {
         },
         body_safety: Some(safety),
     };
-    pre_db_read_auth_checks(&request, &slot.settings.current())
-        .map_err(|error| StageFailure::AuthRequestPolicy(Box::new(error.into_proxy_exception())))
+    policy::pre_db_read_auth_checks(&request, &slot.settings.current())
+}
+
+impl From<PolicyError> for StageFailure {
+    fn from(error: PolicyError) -> Self {
+        Self::AuthRequestPolicy(Box::new(error.into_proxy_exception()))
+    }
 }
 pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
     headers

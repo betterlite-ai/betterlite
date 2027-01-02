@@ -391,17 +391,42 @@ async fn lens_worker_model_answers_a_refused_analysis_key_as_litellm_does(
     fixture.close_async().await.unwrap();
 }
 
+#[rstest]
+#[case::address(
+    "allowed_ips: [10.9.9.9]",
+    r#"{"detail":"Access forbidden: IP address 10.1.2.3 not allowed."}"#
+)]
+#[case::route(
+    "allowed_routes: [/health]",
+    r#"{"detail":"Access forbidden: Route /v1/chat/completions not allowed"}"#
+)]
 #[tokio::test]
-async fn lens_worker_preflight_denial_returns_http_detail() {
-    let config = PRICED_CONFIG.replace("model_list:", "  allowed_ips: [10.9.9.9]\nmodel_list:");
+async fn lens_worker_preflight_denial_returns_http_detail(
+    #[case] policy: &str,
+    #[case] expected: &str,
+) {
+    let config = PRICED_CONFIG.replace("model_list:", &format!("  {policy}\nmodel_list:"));
     let (fixture, application) =
         worker_application(Ok(analysis_key()), Router::new(), &config).await;
     let (status, _headers, body) = model_call(application).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(
-        body,
-        r#"{"detail":"Access forbidden: IP address 10.1.2.3 not allowed."}"#
+    assert_eq!(body, expected);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn lens_oversized_internal_chat_preserves_the_preflight_proxy_error() {
+    // The short worker prompt fits. Adding the system message takes the internal request over the limit.
+    let config = PRICED_CONFIG.replace("model_list:", "  max_request_size_mb: 0.0001\nmodel_list:");
+    let (fixture, application) =
+        worker_application(Ok(analysis_key()), Router::new(), &config).await;
+    let (status, _headers, body) = model_call(application).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.starts_with(r#"{"error":{"message":"Request size is too large. Request size is "#),
+        "{body}"
     );
+    assert!(body.ends_with(r#" MB. Max size is 0.0001 MB","type":"bad_request_error","param":"content-length","code":"400"}}"#), "{body}");
     fixture.close_async().await.unwrap();
 }
 

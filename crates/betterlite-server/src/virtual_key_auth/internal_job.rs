@@ -19,7 +19,7 @@ use betterlite_auth::auth_key_validation::ValidationFailure;
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::auth_model_budgets::end_user::EndUserParams;
 use betterlite_auth::auth_request_policy::ip::RequestProvenance;
-use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
+use betterlite_auth::auth_request_policy::policy::PolicyError;
 use betterlite_auth::master_database_auth::MasterDatabaseRequest;
 use betterlite_auth::master_database_auth::ports::{MasterKeyResolver, PresentedCredential};
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -55,6 +55,16 @@ pub struct Authorized {
 #[error("internal job authentication failed")]
 pub struct InternalJobError {
     pub(crate) failure: Box<StageFailure>,
+    pub(crate) http_detail: bool,
+}
+
+impl From<StageFailure> for InternalJobError {
+    fn from(failure: StageFailure) -> Self {
+        Self {
+            failure: Box::new(failure),
+            http_detail: false,
+        }
+    }
 }
 
 pub async fn authorize(
@@ -62,12 +72,8 @@ pub async fn authorize(
     master: &SecretString,
     job: Job<'_>,
 ) -> Result<Authorized, InternalJobError> {
-    let decoded = decoded_route_path(job.uri.path());
-    let url_path = decoded.as_deref().unwrap_or_else(|| job.uri.path());
-    let route = get_request_route(&RequestRouteSource {
-        scope: Ok(None),
-        url_path,
-    });
+    let path = job.uri.path();
+    let route = decoded_route_path(path).unwrap_or_else(|| path.to_owned());
     let (resolver, request_data, identity) = resolve_identity(state, &job, &route).await?;
     let request = MasterDatabaseRequest {
         presented: PresentedCredential::Text(job.key_hash.clone()),
@@ -80,11 +86,7 @@ pub async fn authorize(
         end_user_params: EndUserParams::default(),
         end_user_object: None,
     };
-    let outcome = master_database_auth::resolve(state, Some(resolver), request, master)
-        .await
-        .map_err(|failure| InternalJobError {
-            failure: Box::new(failure),
-        })?;
+    let outcome = master_database_auth::resolve(state, Some(resolver), request, master).await?;
     complete_identity(state, outcome.token, &job, route, outcome.request_data).await
 }
 
@@ -97,12 +99,7 @@ async fn complete_identity(
 ) -> Result<Authorized, InternalJobError> {
     *request_identity(&mut token).reservation = None;
     if let Some(port) = state.virtual_key_auth.internal_admission.as_deref()
-        && let Some(recovered) = port
-            .admit(&mut token, state, &route, &request_data)
-            .await
-            .map_err(|failure| InternalJobError {
-                failure: Box::new(failure),
-            })?
+        && let Some(recovered) = port.admit(&mut token, state, &route, &request_data).await?
     {
         return Ok(Authorized {
             token: recovered,
@@ -124,9 +121,7 @@ async fn complete_identity(
         job.uri.scheme_str().unwrap_or("http"),
         job.headers,
     )
-    .map_err(|_error| InternalJobError {
-        failure: Box::new(StageFailure::Unhandled),
-    })?;
+    .map_err(|_error| StageFailure::Unhandled)?;
     Ok(Authorized {
         token,
         principal: Some(principal),
@@ -166,8 +161,12 @@ async fn resolve_identity(
         body: &job.request_data,
         bytes: job.bytes,
     })
-    .map_err(|failure| InternalJobError {
-        failure: Box::new(failure),
+    .map_err(|error| InternalJobError {
+        http_detail: matches!(
+            error,
+            PolicyError::IpDenied { .. } | PolicyError::RouteDenied { .. }
+        ),
+        failure: Box::new(StageFailure::from(error)),
     })?;
     Ok((resolver, job.request_data.clone(), identity))
 }
@@ -289,11 +288,10 @@ async fn admit_job(
 }
 
 fn denied(request_data: JsonObject, source: AuthFailure) -> InternalJobError {
-    InternalJobError {
-        failure: Box::new(StageFailure::ResolvedKey(Box::new(ValidationFailure {
-            source: Box::new(source),
-            identity: None,
-            request_data,
-        }))),
-    }
+    let failure = ValidationFailure {
+        source: Box::new(source),
+        identity: None,
+        request_data,
+    };
+    InternalJobError::from(StageFailure::ResolvedKey(Box::new(failure)))
 }
