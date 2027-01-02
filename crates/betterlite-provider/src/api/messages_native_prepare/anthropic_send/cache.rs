@@ -14,6 +14,7 @@ use betterlite_models::model_capability_predicates::{
     CapabilityPredicates as _, CapabilityRequest, NamedCapability,
 };
 use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_metadata_resolution::finalize::finalize;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inject_cache_control};
@@ -84,39 +85,28 @@ impl ModelFacts for CallFacts<'_> {
 
 impl CacheFacts for CallFacts<'_> {
     fn supports_prompt_caching(&self, model: &str, provider: &str) -> bool {
+        // The gateway already expanded its snapshot. A raw map can still lack alias rows.
+        // The catalog's adopted size counts aliases and excludes the fallback rule block.
+        let entries = &self.host.map.entries;
+        let reserved = usize::from(entries.contains_key("fallback_generalizations"));
+        let needs_aliases = entries.len().saturating_sub(reserved) < self.host.catalog.adopted_size;
+        let Ok(expanded) = needs_aliases.then(|| finalize(entries.clone())).transpose() else {
+            return false;
+        };
         let resolution = self.host.resolution();
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let mut capabilities = self.host.capabilities(&mut keys, &resolution);
+        if let Some(map) = &expanded {
+            capabilities.metadata.model_cost = &map.entries;
+        }
         let request = CapabilityRequest {
             model,
             custom_llm_provider: Some(provider),
         };
         let key = NamedCapability::PromptCaching.key();
         // Without live metadata or HF reads each lookup finishes on its first poll.
-        let supported = capabilities
-            .supports_factory(&request, key)
-            .now_or_never()
-            .unwrap_or(false);
-        if supported || self.host.map.entries.contains_key(model) {
-            return supported;
-        }
-        // Only an unexpanded alias needs its canonical row, and a qualified opt-out still wins.
-        let Some(canonical) = self.host.catalog.lookup.get(model) else {
-            return false;
-        };
-        if capabilities
-            .is_explicitly_disabled_factory(&request, key)
-            .now_or_never()
-            .unwrap_or(true)
-        {
-            return false;
-        }
-        let fallback = CapabilityRequest {
-            model: canonical,
-            ..request
-        };
         capabilities
-            .supports_factory(&fallback, key)
+            .supports_factory(&request, key)
             .now_or_never()
             .unwrap_or(false)
     }

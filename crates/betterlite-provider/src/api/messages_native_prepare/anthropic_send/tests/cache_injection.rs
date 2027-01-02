@@ -20,13 +20,21 @@ use super::{host, json};
 
 const MODEL: &str = "claude-sonnet-4-5";
 const CATALOG: &[u8] = br#"{
+    "fallback_generalizations":{"rules":[{
+        "name":"claude-family-baseline",
+        "pattern":"^claude-sonnet-4-[0-9]+$",
+        "model_info":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true}
+    }]},
     "claude-sonnet-4-5":{
         "litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true,
         "aliases":["claude-alias","claude-live","claude-sparse"]
     },
     "anthropic/claude-live":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":false},
     "anthropic/claude-sparse":{"litellm_provider":"anthropic","mode":"chat"},
-    "claude-uncached":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":false,"aliases":["claude-enabled"]},
+    "claude-uncached":{
+        "litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":false,
+        "aliases":["claude-enabled","claude-sonnet-4-7","claude-sonnet-4-5-2026-02-01"]
+    },
     "anthropic/Claude-enabled":{"litellm_provider":"anthropic","mode":"chat","supports_prompt_caching":true},
     "custom":{"litellm_provider":"openai","mode":"chat","supports_prompt_cache_breakpoint":true,"aliases":["alternate","anthropic/gpt-5.7"]},
     "gpt-5.6":{"litellm_provider":"openai","mode":"chat","supports_prompt_cache_breakpoint":false}
@@ -127,6 +135,7 @@ fn assert_defaults(outcome: CacheControlOutcome, control: &str) {
 
 #[rstest]
 #[case::canonical(MODEL)]
+#[case::unmapped_family("claude-sonnet-4-8")]
 #[case::unexpanded_alias("claude-alias")]
 #[case::qualified_alias_without_flag("claude-sparse")]
 #[case::qualified_alias_enabled("claude-enabled")]
@@ -156,6 +165,8 @@ fn disabled_leaves_messages_and_system_unchanged() {
 
 #[rstest]
 #[case::canonical("claude-uncached")]
+#[case::alias_before_family("claude-sonnet-4-7")]
+#[case::alias_before_stripped_name("claude-sonnet-4-5-2026-02-01")]
 #[case::qualified_alias_disabled("claude-live")]
 fn unsupported_claude_skips_defaults(#[case] model: &str) {
     let mut kwargs = Extra::new();
