@@ -1,5 +1,6 @@
 use crate::guardrails::callback_caps::errors::PreCallHookError;
 use crate::guardrails::pre_call_hook::PreCallHook;
+use crate::guardrails::pre_call_hook::prompt::run_logged;
 use crate::guardrails::pre_call_hook::walk::PreCallWalk;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::pre_call_step::step::HookLog;
@@ -46,7 +47,7 @@ pub(crate) async fn run(
                 mode,
                 endpoint_type: call.endpoint_type,
             };
-            return walk.run_logged(call.callbacks, input, logging).await;
+            return run_logged(&walk, call.callbacks, input, logging).await;
         }
         (input, _) => input,
     };

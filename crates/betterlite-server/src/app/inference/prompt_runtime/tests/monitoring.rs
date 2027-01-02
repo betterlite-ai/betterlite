@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
-use super::{ANSWER, CONFIG, answering, boot, key, logging_state, register, stop};
+use super::{ANSWER, CONFIG, answering, boot, key, logging_state, register, spec, stop};
 use crate::app::inference::prompt_runtime::{PromptRuntime, pre_call};
 use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::PreCallHookError;
@@ -65,15 +65,12 @@ async fn delayed_backend(listener: &TcpListener, alerts: &Tracking) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn hanging_check_includes_a_pending_registry_fetch() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let proxy = boot(CONFIG, &[], key("{}"), answering(ANSWER)).await;
-    let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"outer","litellm_params":{{"prompt_id":"remote","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository"}}}}"#)).unwrap();
-    register(&proxy.state, &prompt).await;
-    let alerts = Arc::new(Tracking::default());
-    let hook = monitored(&proxy.state, &alerts);
+async fn run_monitored(
+    state: &ServerState,
+    alerts: &Arc<Tracking>,
+    mode: PreCallMode,
+) -> Result<Option<JsonMap>, PreCallHookError> {
+    let hook = monitored(state, alerts);
     let log = HookLog::default();
     *log.0.lock().unwrap() = Some(logging_state());
     let caller = key("{}");
@@ -84,8 +81,36 @@ async fn hanging_check_includes_a_pending_registry_fetch() {
         call_type: HookCallType::Known(CallType::Acompletion),
         callbacks: &[],
     };
-    let fetch = pre_call::run(&hook, call, PreCallMode::Full)
-        .with_context(Context::current_with_value(log.clone()));
+    let result = pre_call::run(&hook, call, mode)
+        .with_context(Context::current_with_value(log.clone()))
+        .await;
+    assert!(log.0.lock().unwrap().is_some());
+    result
+}
+
+#[tokio::test]
+async fn logged_guardrails_only_skips_prompt_and_monitoring() {
+    let proxy = boot(CONFIG, &[], key("{}"), answering(ANSWER)).await;
+    register(&proxy.state, &spec("outer", "dotprompt", "Hello", 1)).await;
+    let alerts = Arc::new(Tracking::default());
+    let returned = run_monitored(&proxy.state, &alerts, PreCallMode::GuardrailsOnly)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(returned["prompt_id"], "outer");
+    assert!(alerts.0.lock().unwrap().is_empty());
+    stop(&proxy).await;
+}
+
+#[tokio::test]
+async fn hanging_check_includes_a_pending_registry_fetch() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy = boot(CONFIG, &[], key("{}"), answering(ANSWER)).await;
+    let prompt = serde_json::from_str(&format!(r#"{{"prompt_id":"outer","litellm_params":{{"prompt_id":"remote","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"repository"}}}}"#)).unwrap();
+    register(&proxy.state, &prompt).await;
+    let alerts = Arc::new(Tracking::default());
+    let fetch = run_monitored(&proxy.state, &alerts, PreCallMode::Full);
     let ((), result) = timeout(
         Duration::from_secs(5),
         join(delayed_backend(&listener, &alerts), fetch),
@@ -93,7 +118,6 @@ async fn hanging_check_includes_a_pending_registry_fetch() {
     .await
     .unwrap();
     assert!(matches!(result, Err(PreCallHookError::Prompt(_))));
-    assert!(log.0.lock().unwrap().is_some());
     assert_eq!(alerts.0.lock().unwrap().len(), 1);
     stop(&proxy).await;
 }
