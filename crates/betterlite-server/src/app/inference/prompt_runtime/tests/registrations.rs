@@ -23,6 +23,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use super::order::auto_detect;
 use super::{
     NO_PROMPTS, add_callback, configured, greeting, register, registration, render, serve_prompt,
     spec,
@@ -116,6 +117,36 @@ async fn fetch_greeting(state: &ServerState, listener: &TcpListener, expected: &
     result.unwrap();
     let messages = serde_json::to_string(&data["messages"]).unwrap();
     assert!(messages.contains(&format!("{expected} Lin")), "{messages}");
+}
+
+#[tokio::test]
+async fn deleting_one_generic_prompt_preserves_the_other_credential() {
+    let fixture = database().await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    state.shared.prompts.write().await.callbacks = Arc::downgrade(&state.shared.callbacks);
+    let app = mount_prompts(Router::new(), &state).layer(Extension(master_caller()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let row = |outer: &str, token: &str| {
+        format!(
+            r#"{{"prompt_id":"{outer}","litellm_params":{{"prompt_id":"greeting","prompt_integration":"generic_prompt_management","api_base":"http://{address}","api_key":"{token}","provider_specific_query_params":{{"team":"docs"}}}}}}"#
+        )
+    };
+    write_prompt(&app, Method::POST, "/prompts", row("first", "discarded")).await;
+    write_prompt(&app, Method::POST, "/prompts", row("second", "repository")).await;
+    let runtime = PromptRuntime::for_server(&state);
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
+    write_prompt(&app, Method::DELETE, "/prompts/first", String::new()).await;
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
+    let backend = serve_prompt(&listener, &state, "Survived");
+    let inference = auto_detect(&state, "greeting");
+    let ((), messages) = timeout(Duration::from_secs(5), join(backend, inference))
+        .await
+        .unwrap();
+    assert!(messages.contains("Survived Lin"), "{messages}");
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]

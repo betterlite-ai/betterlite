@@ -4,7 +4,7 @@ use betterlite_models::prompt_spec::{PromptLiteLLMParams, PromptSpec};
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
 
-use crate::registry::prompt_registry::{InMemoryPromptRegistry, Registration};
+use crate::registry::prompt_registry::InMemoryPromptRegistry;
 use crate::registry::prompt_registry_helpers::{
     get_base_prompt_id, prompt_environment_or_default, registry_key_for_prompt,
 };
@@ -58,8 +58,6 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
         }
         let (parsed_prompt, callback) = build_prompt_callback(prompt)?;
         self.notify_registration(&registry_key, &parsed_prompt, &callback, callbacks);
-        self.registrations
-            .insert(registry_key.clone(), Registration::default());
         self.in_memory_prompts
             .insert(registry_key.clone(), parsed_prompt.clone());
         self.prompt_id_to_custom_prompt
@@ -77,8 +75,6 @@ impl PromptRegistryMutation for InMemoryPromptRegistry {
         let registry_key = registry_key_for_prompt(&parsed_prompt);
         self.unregister(&registry_key, callbacks);
         self.notify_registration(&registry_key, &parsed_prompt, &new_callback, callbacks);
-        self.registrations
-            .insert(registry_key.clone(), Registration::default());
         self.in_memory_prompts
             .insert(registry_key.clone(), parsed_prompt.clone());
         self.prompt_id_to_custom_prompt
@@ -146,7 +142,7 @@ pub(crate) fn same_litellm_params(left: &PromptLiteLLMParams, right: &PromptLite
 }
 
 // LiteLLM's == compares the api key strings; the key stays secret, so it is compared in constant time
-fn same_api_key(left: Option<&SecretString>, right: Option<&SecretString>) -> bool {
+pub(crate) fn same_api_key(left: Option<&SecretString>, right: Option<&SecretString>) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(left_key), Some(right_key)) => bool::from(

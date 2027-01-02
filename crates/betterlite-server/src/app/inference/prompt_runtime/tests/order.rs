@@ -19,6 +19,7 @@ use betterlite_router::prompt_dispatch::ports::CompilePromptCall;
 use betterlite_router_ports::completion_ports::prompts::PromptCompiler;
 use futures_util::future::join;
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -32,7 +33,7 @@ use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 use crate::state::{ServerState, logging_wiring};
 
-async fn auto_detect(state: &ServerState, id: &str) -> String {
+pub(super) async fn auto_detect(state: &ServerState, id: &str) -> String {
     let runtime = PromptRuntime::for_server(state);
     let mut data: JsonMap = serde_json::from_str(&format!(r#"{{"model":"gpt-4o","messages":[],"prompt_id":"{id}","prompt_variables":{{"name":"Lin"}}}}"#)).unwrap();
     let mut log = logging_state();
@@ -364,9 +365,10 @@ async fn different_prompt_files_keep_separate_callbacks() {
 }
 
 #[tokio::test]
-async fn generic_admission_uses_public_settings_only() {
+async fn generic_admission_hides_matching_credentials() {
     let state = configured(NO_PROMPTS);
     let mut remote = spec("first", "generic_prompt_management", "Unused", 1);
+    remote.litellm_params.api_key = Some(SecretString::from("private"));
     remote.litellm_params.api_base = Some("https://prompts.example/".to_owned());
     register(&state, &remote).await;
     remote.prompt_id = "second".to_owned();

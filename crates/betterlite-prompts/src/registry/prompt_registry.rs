@@ -1,17 +1,18 @@
+mod admission;
+
+use self::admission::{credential_id, generic_attributes};
 use crate::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
-use betterlite_models::generic_prompt_api::initializer::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_models::prompt_contracts::PromptManagementClient;
-use betterlite_models::prompt_spec::{PromptLiteLLMParams, PromptSpec};
+use betterlite_models::prompt_spec::PromptSpec;
 use http::Extensions;
 use indexmap::IndexMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use tokio::sync::OnceCell;
-use url::Url;
 
 use crate::dotprompt_compilation::global::GlobalPromptDirectory;
 use crate::dotprompt_compilation::init::factory::{DotpromptInitializerError, prompt_initializer};
@@ -31,14 +32,22 @@ pub struct InMemoryPromptRegistry {
 
 impl InMemoryPromptRegistry {
     pub(crate) fn notify_registration(
-        &self,
+        &mut self,
         key: &str,
         spec: &PromptSpec,
         client: &PromptManagementClient,
         fallback: &mut dyn PromptCallbackManager,
     ) {
+        let credential = credential_id(self, &spec.litellm_params);
+        self.registrations.insert(
+            key.to_owned(),
+            Registration {
+                credential,
+                ..Registration::default()
+            },
+        );
         if let Some(registry) = self.callbacks.upgrade() {
-            let identity = registration_identity(key, spec, client);
+            let identity = registration_identity(key, spec, client, credential);
             RegistryPromptCallbacks { registry }.add(identity);
         } else {
             fallback.add_litellm_callback(client);
@@ -46,13 +55,16 @@ impl InMemoryPromptRegistry {
     }
 
     pub(crate) fn unregister(&mut self, key: &str, fallback: &mut dyn PromptCallbackManager) {
-        self.registrations.shift_remove(key);
+        let credential = self
+            .registrations
+            .shift_remove(key)
+            .and_then(|registration| registration.credential);
         let spec = self.in_memory_prompts.shift_remove(key);
         let Some(client) = self.prompt_id_to_custom_prompt.shift_remove(key) else {
             return;
         };
         if let (Some(registry), Some(prompt)) = (self.callbacks.upgrade(), spec) {
-            let identity = registration_identity(key, &prompt, &client);
+            let identity = registration_identity(key, &prompt, &client, credential);
             RegistryPromptCallbacks { registry }.remove(&identity);
         } else {
             fallback.remove_callback_from_all_lists(&client);
@@ -114,6 +126,7 @@ impl InMemoryPromptRegistry {
 #[derive(Clone, Debug, Default)]
 pub struct Registration {
     managers: Arc<Mutex<Extensions>>,
+    credential: Option<usize>,
 }
 
 impl Registration {
@@ -152,6 +165,7 @@ fn registration_identity(
     key: &str,
     spec: &PromptSpec,
     client: &PromptManagementClient,
+    credential: Option<usize>,
 ) -> CallbackIdentity {
     let mut identity = callback_identity(client);
     let params = &spec.litellm_params;
@@ -167,38 +181,14 @@ fn registration_identity(
     }
     if params.prompt_integration == "generic_prompt_management" {
         generic_attributes(params, attributes);
+        if let Some(id) = credential {
+            attributes.insert("credential_id".to_owned(), Attribute::Text(id.to_string()));
+        }
     }
     identity
         .attributes
         .insert(REGISTRY_KEY.to_owned(), Attribute::Text(key.to_owned()));
     identity
-}
-
-fn generic_attributes(params: &PromptLiteLLMParams, attributes: &mut IndexMap<String, Attribute>) {
-    attributes.insert(
-        "ignore_prompt_manager_model".to_owned(),
-        Attribute::Flag(params.ignore_model),
-    );
-    attributes.insert(
-        "ignore_prompt_manager_optional_params".to_owned(),
-        Attribute::Flag(params.ignore_optional_params),
-    );
-    if let Some(base) = &params.api_base
-        && let Ok(endpoint) = Url::parse(base)
-    {
-        let origin = endpoint.origin().ascii_serialization();
-        let path = endpoint.path().trim_end_matches('/');
-        attributes.insert(
-            "api_base".to_owned(),
-            Attribute::Text(format!("{origin}{path}")),
-        );
-    }
-    let seconds = if let Some(Json::Number(number)) = params.extra.get("timeout") {
-        number.to_string()
-    } else {
-        DEFAULT_TIMEOUT_SECONDS.to_string()
-    };
-    attributes.insert("timeout".to_owned(), Attribute::Text(seconds));
 }
 
 fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity {
