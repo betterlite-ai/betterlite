@@ -82,9 +82,7 @@ pub(super) fn length(value: &str, max: usize) -> Option<Kind> {
 
 fn dimension_name(value: &str) -> Option<Kind> {
     let mut letters = value.chars();
-    let valid = letters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
+    let valid = letters.next().is_some_and(|ch| ch.is_ascii_alphabetic())
         && letters.all(|letter| letter.is_ascii_alphanumeric() || letter == '_');
     length(value, 64).or_else(|| (!valid).then_some(Kind::Name))
 }
@@ -123,10 +121,12 @@ pub(super) fn invalid(model: Model, row: &JsonObject) -> bool {
             get("system_prompt").is_some() && get("classification_rubric").is_some()
         }
         Model::Jev => invalid_connection(row),
-        Model::Marker => invalid_marker(row),
-        Model::Definition => {
-            invalid_definition(get("name").unwrap_or_default(), get("description"))
+        Model::Marker => {
+            let open = get("open").unwrap_or_default().trim();
+            let close = get("close").unwrap_or_default().trim();
+            open.is_empty() || close.is_empty() || open.to_lowercase() == close.to_lowercase()
         }
+        Model::Definition => invalid_definition(row),
         Model::Dimension => {
             transcode(row).map_or(true, |input| validate_dimension(&input).is_err())
         }
@@ -155,21 +155,21 @@ fn invalid_connection(row: &JsonObject) -> bool {
         .map_or(base && !key, |name| name.trim().is_empty() || base || key)
 }
 
-fn invalid_marker(row: &JsonObject) -> bool {
-    let open = text(row.get("open")).unwrap_or_default().trim();
-    let close = text(row.get("close")).unwrap_or_default().trim();
-    open.is_empty() || close.is_empty() || open.to_lowercase() == close.to_lowercase()
-}
-
-fn invalid_definition(raw: &str, description: Option<&str>) -> bool {
-    let name = raw.trim();
-    let detail = description.unwrap_or_default().trim();
+fn invalid_definition(row: &JsonObject) -> bool {
+    let name = text(row.get("name")).unwrap_or_default().trim();
+    let detail = text(row.get("description")).unwrap_or_default().trim();
     name.is_empty()
         || name.chars().count() > 64
         || detail.chars().count() > 500
         || (detail.is_empty() && ComplexityTier::built_in(&name.to_uppercase()).is_none())
         || name.contains(['\n', '\r'])
         || detail.contains(['\n', '\r'])
+}
+
+fn invalid_profiles(row: &JsonObject) -> bool {
+    !profile(row, "efficient_profile", PresetKind::Model)
+        || !profile(row, "capable_profile", PresetKind::Model)
+        || !profile(row, "harness", PresetKind::Harness)
 }
 
 fn profile(row: &JsonObject, key: &str, kind: PresetKind) -> bool {
@@ -180,27 +180,20 @@ fn profile(row: &JsonObject, key: &str, kind: PresetKind) -> bool {
     matches!(resolve_fuse_profile(None, Some(preset), kind), Ok(Some(_)))
 }
 
-fn invalid_profiles(row: &JsonObject) -> bool {
-    !profile(row, "efficient_profile", PresetKind::Model)
-        || !profile(row, "capable_profile", PresetKind::Model)
-        || !profile(row, "harness", PresetKind::Harness)
-}
-
 pub(super) fn weights(collector: &mut Collector, row: &JsonObject) {
-    let Some(cost) = number(row, "cost").filter(|value| (0.0_f64..=1.0_f64).contains(value)) else {
+    let unit = |name| number(row, name).filter(|num| (0.0_f64..=1.0_f64).contains(num));
+    let Some(cost) = unit("cost") else {
         return;
     };
-    let quality = number(row, "quality")
-        .filter(|value| (0.0_f64..=1.0_f64).contains(value))
-        .unwrap_or(DEFAULT_QUALITY_WEIGHT);
+    let quality = unit("quality").unwrap_or(DEFAULT_QUALITY_WEIGHT);
     if !weights_total(quality, cost).within_tolerance {
         collector.field("cost", Kind::Value);
     }
 }
 
 fn number(row: &JsonObject, key: &str) -> Option<f64> {
-    match row.get(key) {
-        Some(Json::Number(value)) => value.as_f64(),
-        None | Some(_) => None,
-    }
+    let Json::Number(value) = row.get(key)? else {
+        return None;
+    };
+    value.as_f64()
 }

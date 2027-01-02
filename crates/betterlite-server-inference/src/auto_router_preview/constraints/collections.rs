@@ -80,14 +80,10 @@ pub(super) fn tiers(collector: &mut Collector, row: &JsonObject) {
     let Some(Json::Object(tiers)) = row.get("tiers") else {
         return;
     };
-    let overrides = object(row.get("tier_model_configs"))
-        .into_iter()
-        .flat_map(JsonObject::values);
-    for (pool, primary) in tiers
-        .values()
-        .map(|pool| (pool, true))
-        .chain(overrides.map(|pool| (pool, false)))
-    {
+    let separate = object(row.get("tier_model_configs"));
+    let overrides = separate.into_iter().flat_map(JsonObject::values);
+    for (index, pool) in tiers.values().chain(overrides).enumerate() {
+        let primary = index < tiers.len();
         let entries = if let Json::List(items) = pool {
             items.as_slice()
         } else {

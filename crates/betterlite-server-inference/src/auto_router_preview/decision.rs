@@ -1,9 +1,7 @@
-use super::{
-    JsonObject, PreviewError, Request, constraints::Issue, document::SectionError, transcode,
-};
-use betterlite_auth::{
-    central_auth_checks::error::CentralChecksError, resolved_key::auth::UserAPIKeyAuth,
-};
+use super::{JsonObject, PreviewError, Request, transcode};
+use super::{constraints::Issue, document::SectionError};
+use betterlite_auth::central_auth_checks::error::CentralChecksError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigError;
 use tokio::task::JoinError;
 // ast-grep-ignore: no-long-names - B1105 publishes the snapshot helper under this name
@@ -15,10 +13,8 @@ use betterlite_core::api::{
     },
     response_id_traversal::response_id::ResponseRewriteError,
 };
-use betterlite_error::{
-    error::{ErrorClass, class_message},
-    proxy_error_types::common::CommonProxyErrors,
-};
+use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::tier_definitions::error::TierDefinitionsError;
 use betterlite_server_management::model_management::error::DependencyError;
@@ -41,19 +37,12 @@ pub enum DecisionError {
     Policy(#[source] Box<RegistrationError>),
     #[error("Invalid classifier settings")]
     InvalidConfig,
-    #[error("Invalid router fields")]
-    Fields(Vec<Issue>),
+    #[error("Invalid preview fields")]
+    Fields(Vec<Issue>, #[source] Option<Box<Self>>),
     #[error("Invalid router sections")]
-    Sections {
-        issues: Vec<Issue>,
-        #[source]
-        source: Box<SectionError>,
-        related: Vec<SectionError>,
-    },
+    Sections(#[source] Box<SectionError>, Vec<SectionError>),
     #[error("Invalid router configuration")]
     Projection(#[from] ResponseRewriteError),
-    #[error("Invalid tier_model_configs")]
-    Tier(#[source] ResponseRewriteError),
     #[error(transparent)]
     Defaults(#[from] TierDefinitionsError),
     #[error("Saved auto router belongs to a different team")]

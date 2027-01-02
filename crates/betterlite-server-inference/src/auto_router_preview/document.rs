@@ -18,9 +18,8 @@ pub(super) fn validate(request: &mut Request) -> Result<Solver, Error> {
     let config = params.get(CONFIG_FIELD).ok_or(Error::WrongKind)?;
     let row = BTreeMap::from([("litellm_params", &params)]);
     let input = BTreeMap::from([("model_list", [row])]);
-    let bytes = serde_json::to_vec(&input).map_err(PreviewError::Json)?;
     let document = Document {
-        bytes,
+        bytes: serde_json::to_vec(&input).map_err(PreviewError::Json)?,
         failures: Vec::new(),
     };
     document.validate(request, config)
@@ -35,24 +34,19 @@ impl EnvironmentLookup for Document {
         Some(format!("os.environ/{name}"))
     }
 }
+macro_rules! validate_sections {
+    ($doc:ident: $($name:ident),+) => { $($doc.section::<sections::$name::Raw>();)+ };
+}
 impl Document {
     fn validate(mut self, request: &mut Request, config: &Json) -> Result<Solver, Error> {
-        self.section::<sections::classifier_context::Raw>();
-        self.section::<sections::classifier_message_text::Raw>();
-        self.section::<sections::complexity_config::Raw>();
-        self.section::<sections::router_compaction::Raw>();
-        self.section::<sections::routing_plugins::Raw>();
-        self.section::<sections::custom_dimensions::Raw>();
+        validate_sections! {self: classifier_context, classifier_message_text, complexity_config,
+        router_compaction, routing_plugins, custom_dimensions}
         let mut jev = self.section::<sections::jev_classifier::Raw>();
         self.section::<sections::complexity_sessions::Raw>();
         let mut turns = self.section::<sections::complexity_turn_overrides::Raw>();
-        self.section::<sections::complexity_scoring::Raw>();
-        self.section::<sections::complexity_adaptive_placement::Raw>();
-        self.section::<sections::complexity_placement::Raw>();
-        self.section::<sections::complexity_placement_gates::Raw>();
-        self.section::<sections::context_placement::Raw>();
-        self.section::<sections::cache_cost_routing::Raw>();
-        self.section::<sections::tier_artifact_predictor::Raw>();
+        validate_sections! {self: complexity_scoring, complexity_adaptive_placement,
+        complexity_placement, complexity_placement_gates, context_placement, cache_cost_routing,
+        tier_artifact_predictor}
         let mut cap = self.section::<sections::capability_forecast::Raw>();
         let mut v2 = self.section::<sections::two_solver_classifier::Raw>();
         let mut classifiers = self.section::<Raw>().deployments;
@@ -81,15 +75,12 @@ impl Document {
         S::Settings: Default,
     {
         let mut reader = serde_json::Deserializer::from_slice(&self.bytes);
-        let decoded: Result<S, _> = serde_path_to_error::deserialize(&mut reader);
-        let failure = match decoded {
-            Ok(raw) => match raw.convert(self) {
-                Ok(settings) => return settings,
-                Err(source) => SectionError::Config(source),
-            },
-            Err(source) => SectionError::Decode(source),
-        };
-        self.failures.push(failure);
-        S::Settings::default()
+        let decoded =
+            serde_path_to_error::deserialize::<_, S>(&mut reader).map_err(SectionError::Decode);
+        let settings = decoded.and_then(|raw| raw.convert(self).map_err(SectionError::Config));
+        settings.unwrap_or_else(|error| {
+            self.failures.push(error);
+            S::Settings::default()
+        })
     }
 }

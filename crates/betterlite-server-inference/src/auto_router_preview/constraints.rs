@@ -3,10 +3,12 @@ mod schema;
 mod values;
 
 use self::schema::{Model, Rule};
+use super::BodyError;
 use super::{CONFIG_FIELD, Error, Json, JsonObject, PreviewError, document::SectionError};
 use crate::router_preview_validation::MAX_BYTES;
 use betterlite_core::api::response_synthetic_events::chunks::payload_bytes;
 use serde::Serialize;
+use std::borrow::Cow;
 
 macro_rules! reasons {
     ($($kind:ident => ($wire:literal, $message:literal)),+ $(,)?) => {
@@ -15,7 +17,7 @@ macro_rules! reasons {
         impl Kind {
             #[must_use]
             pub const fn at<Path>(self, loc: Path) -> Issue<Path> {
-                match self { $(Self::$kind => Issue { kind: $wire, loc, msg: $message }),+ }
+                match self { $(Self::$kind => Issue { kind: $wire, loc, msg: Cow::Borrowed($message) }),+ }
             }
         }
     };
@@ -60,9 +62,9 @@ pub enum LocPart {
 #[derive(Debug, Serialize)]
 pub struct Issue<Path = Vec<LocPart>> {
     #[serde(rename = "type")]
-    kind: &'static str,
+    pub kind: &'static str,
     pub loc: Path,
-    msg: &'static str,
+    pub msg: Cow<'static, str>,
 }
 
 struct Collector {
@@ -108,9 +110,7 @@ impl Collector {
                 continue;
             }
             self.path.push(LocPart::Field(key.to_owned()));
-            let issue = input.map_or(Some(Kind::Missing), |item| {
-                self.check(model, rule, key, item)
-            });
+            let issue = input.map_or(Some(Kind::Missing), |arg| self.check(model, rule, key, arg));
             self.record(issue);
             let _field = self.path.pop();
         }
@@ -149,8 +149,8 @@ impl Collector {
             Rule::Choice(validator) => return values::choice(validator, value),
             Rule::Boolean => return (!matches!(value, Json::Bool(_))).then_some(Kind::Boolean),
             Rule::Literal(choices) => {
-                return (!matches!(value, Json::Text(item) if choices.contains(&item.as_str())))
-                    .then_some(Kind::Literal);
+                let valid = super::text(Some(value)).is_some_and(|item| choices.contains(&item));
+                return (!valid).then_some(Kind::Literal);
             }
             Rule::Number(kind, low, high) => return values::numeric(value, kind, low, high),
             Rule::Maybe(inner) | Rule::Required(inner) => {
@@ -188,19 +188,46 @@ pub(super) fn finish(config: &Json, failures: Vec<SectionError>) -> Result<(), E
         return Err(Error::Invalid(PreviewError::TooLarge));
     }
     let mut sources = failures.into_iter();
-    if let Some(first) = sources.next() {
-        // Only unmatched cross-field failures belong at the configuration root.
-        if collector.issues.is_empty() {
-            collector.record(Some(Kind::Value));
-        }
-        return Err(Error::Sections {
-            issues: collector.issues,
-            source: Box::new(first),
-            related: sources.collect(),
-        });
+    let source = sources
+        .next()
+        .map(|first| Box::new(Error::Sections(Box::new(first), sources.collect())));
+    if source.is_some() && collector.issues.is_empty() {
+        collector.record(Some(Kind::Value));
     }
     if collector.issues.is_empty() {
         return Ok(());
     }
-    Err(Error::Fields(collector.issues))
+    Err(Error::Fields(collector.issues, source))
+}
+
+pub(super) fn combine(
+    message: Option<BodyError>,
+    config: Result<(), Error>,
+    empty_id: bool,
+) -> Result<(), Error> {
+    if !empty_id && message.is_none() {
+        return config;
+    }
+    let field = |key| Vec::from(["body", key].map(|name| LocPart::Field(name.to_owned())));
+    let (mut issues, source) = match config {
+        Ok(()) => (Vec::new(), None),
+        Err(Error::Fields(rows, cause)) => (rows, cause),
+        Err(error @ Error::Invalid(_)) => return Err(error),
+        Err(error) => {
+            let root = Kind::Value.at(field(CONFIG_FIELD));
+            (vec![root], Some(Box::new(error)))
+        }
+    };
+    if let Some(invalid) = message {
+        let mut issue = Kind::Value.at(field("messages"));
+        issue.msg = Cow::Owned(invalid.to_string());
+        issues.insert(0, issue);
+    }
+    if empty_id {
+        issues.push(Kind::Short.at(field("saved_model_id")));
+    }
+    if payload_bytes(&issues).saturating_add(r#"{"detail":}"#.len()) > MAX_BYTES {
+        return Err(Error::Invalid(PreviewError::TooLarge));
+    }
+    Err(Error::Fields(issues, source))
 }

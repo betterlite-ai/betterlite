@@ -1,8 +1,17 @@
 #![cfg(test)]
 
-use super::{Error, PreviewError, route_probe, router_preview_validation::MAX_BYTES};
+use super::{
+    Error, PreviewError, Request,
+    router_preview_validation::{MAX_BYTES, parse},
+};
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
+
+fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
+    let mut request: Request = parse(bytes)?;
+    request.validate(|_| Ok(()))?;
+    Ok(request)
+}
 
 const ASK: &str = r#"{"messages":[{"role":"user","content":" hi "}]}"#;
 const TURN: &str = r#""messages":[{"role":"user","content":" hi "}],"system":null,"tools":null"#;
@@ -36,7 +45,14 @@ fn auto_router_preview_behaviors(#[case] fields: &str, #[case] expected: &str) {
 fn auto_router_preview_boundaries(#[case] fields: &str) {
     let body = format!(r#"{{"complexity_router_config":{{}},{fields}}}"#);
     let error = route_probe(body.as_bytes()).unwrap_err();
-    assert!(matches!(error, Error::Invalid(PreviewError::Body(_))));
+    if let Error::Fields(issues, None) = error {
+        assert_eq!(issues.len(), 1);
+        let issue = issues.first().unwrap();
+        assert_eq!(issue.kind, "value_error");
+        assert!(issue.msg.starts_with("messages["));
+    } else {
+        assert!(matches!(error, Error::Invalid(PreviewError::Body(_))));
+    }
 }
 
 #[path = "tests/limits.rs"]

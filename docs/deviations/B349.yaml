@@ -12,4 +12,7 @@ deviations:
   - what: Inline JEV previews reject a request-supplied api_base with HTTP 422, including for administrators.
     why: LiteLLM lets the request choose an outbound URL. To prevent server-side request forgery, previews use the server's TypeSafe endpoint or a registered deployment.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1311-L1322
+  - what: A preview requesting classifier_fallback default_model with no router or deployment default returns HTTP 400.
+    why: LiteLLM raises an unhandled ValueError before routing starts and returns 500. The gateway reports a configuration error the caller can correct.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1372-L1381
 kept_bugs: []

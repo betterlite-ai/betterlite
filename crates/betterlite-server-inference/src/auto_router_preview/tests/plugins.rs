@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::super::LocPart;
+use super::super::constraints::LocPart;
 use super::{Error, route_probe, rstest};
 #[rstest]
 #[case::plugins("plugins", "[]")]
@@ -12,8 +12,6 @@ fn auto_router_preview_boundaries(#[case] field: &str, #[case] value: &str) {
         LocPart::Field("complexity_router_config".to_owned()),
         LocPart::Field(field.to_owned()),
     ];
-    assert!(
-        matches!(error, Error::Fields(issues) | Error::Sections { issues, .. }
-        if matches!(issues.as_slice(), [issue] if issue.loc == path))
-    );
+    assert!(matches!(error, Error::Fields(issues, _)
+        if matches!(issues.as_slice(), [issue] if issue.loc == path)));
 }

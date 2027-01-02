@@ -79,9 +79,15 @@ fn session_bindings(live: &LiveStrategies) -> Result<Bindings<'_>, ErrorClass> {
 }
 
 impl ServerHook<'_> {
-    fn attempt<'call>(&'call self, random: &'call mut (dyn Rng + Send)) -> Option<Attempt<'call>> {
+    fn attempt<'call>(
+        &'call self,
+        random: &'call mut (dyn Rng + Send),
+    ) -> Result<Attempt<'call>, ErrorClass> {
         let shared = &self.state.shared;
-        let live = shared.strategies.get()?;
+        let live = shared
+            .strategies
+            .get()
+            .ok_or_else(|| internal("strategy registration missing"))?;
         let sections = &self.state.config.sections;
         let snapshot = Snapshot {
             strategies: live.registration.published.load_full(),
@@ -94,7 +100,7 @@ impl ServerHook<'_> {
             &sections.logging_privacy.turn_off_message_logging,
             |value| parse_turn_off_message_logging(value, &shared.environment),
         );
-        Some(Attempt {
+        let attempt = Attempt {
             service: self,
             preview: None,
             random: Mutex::new(Some(random)),
@@ -103,7 +109,8 @@ impl ServerHook<'_> {
             privacy: PrivacyContext {
                 message_logging_disabled: disabled,
             },
-        })
+        };
+        Ok(attempt)
     }
 
     pub async fn hook(
@@ -112,9 +119,7 @@ impl ServerHook<'_> {
         arm: Option<&dyn CompactionArm>,
         random: &mut (dyn Rng + Send),
     ) -> Result<Option<PreRoutingResponse>, HookError> {
-        let attempt = self
-            .attempt(random)
-            .ok_or_else(|| internal("strategy registration missing"))?;
+        let attempt = self.attempt(random)?;
         let bindings = session_bindings(attempt.live)?;
         PreRouting {
             snapshot: &attempt.snapshot,

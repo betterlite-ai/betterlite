@@ -8,33 +8,35 @@ use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{denial_response, unauthenticated};
 use crate::routing::auto_router_preview::route_probe;
 use crate::routing::automatic_router_pipeline::{ServerHook, complexity::preview::preview};
-use crate::state::{ServerState, shared::shared_stores};
+use crate::state::ServerState;
+use crate::state::shared::shared_stores;
+use axum::Router;
 use axum::{
-    Json, Router,
+    Json,
     body::to_bytes,
     extract::{Extension, Request, State},
     http::StatusCode,
     response::{IntoResponse as _, Response},
     routing::post,
 };
-use betterlite_auth::{
-    auth_errors::conversion::as_proxy_exception, central_auth_checks::error::CentralChecksError,
-    resolved_key::auth::UserAPIKeyAuth,
-};
+use betterlite_auth::auth_errors::conversion::as_proxy_exception;
+use betterlite_auth::central_auth_checks::error::CentralChecksError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::envelope::DetailBody;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_server_base::json_body::BodyError;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use betterlite_server_inference::{
-    auto_router_preview::decision::{self, DecisionError as Error},
-    router_preview_validation::{MAX_BYTES, authorize, error::PreviewError},
+use betterlite_server_inference::auto_router_preview::decision::{self, DecisionError as Error};
+use betterlite_server_inference::router_preview_validation::{
+    MAX_BYTES, authorize, error::PreviewError,
 };
 use betterlite_server_management::member_router_writes::body::CONFIG_FIELD;
 use betterlite_server_management::model_listing::ModelListingError;
 use betterlite_server_management::model_management::error::DependencyError;
 use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
 use betterlite_server_management::model_write_fields::teams::{TeamRows, WriterTeamRows};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::sync::Arc;
+use std::{collections::BTreeMap, time::Duration};
 use tokio::{sync::Semaphore, time::Instant};
 
 const PATH: &str = "/auto_router/test_routing";
@@ -115,21 +117,17 @@ fn deadline(state: &ServerState) -> Result<Instant, PreviewError> {
 fn failure(error: Error) -> Response {
     let problem = || Detail::Error(error.to_string());
     let (status, detail) = match error {
-        Error::Fields(detail) | Error::Sections { issues: detail, .. } => {
+        Error::Fields(detail, _) => {
             let body = Json(DetailBody { detail });
             return (StatusCode::UNPROCESSABLE_ENTITY, body).into_response();
         }
         Error::InvalidConfig
         | Error::Policy(_)
+        | Error::Sections(..)
         | Error::Defaults(_)
-        | Error::Projection(_)
-        | Error::Tier(_) => {
-            let mut path = vec!["body", CONFIG_FIELD];
-            if matches!(error, Error::Tier(_)) {
-                path.push("tier_model_configs");
-            }
-            return BodyError::value_error(&path, "Invalid classifier settings".to_owned())
-                .into_response();
+        | Error::Projection(_) => {
+            let path = ["body", CONFIG_FIELD];
+            return BodyError::value_error(&path, Error::InvalidConfig.to_string()).into_response();
         }
         Error::Invalid(PreviewError::Body(issue)) => return issue.typed(&[]).into_response(),
         Error::Invalid(source) => return reject(source.rejection()),
@@ -165,12 +163,20 @@ fn reject(refusal: Rejection) -> Response {
 }
 
 fn listing_error(source: DependencyError) -> Response {
-    let DependencyError::Listing(error @ ModelListingError::TeamNotFound(team)) = &source else {
+    let DependencyError::Listing(error) = &source else {
         return RouteError::Dependency(source).into_response();
     };
-    let id = &team.team_id;
-    let message = format!("Team doesn't exist in db. Team={id}. Create team via `/team/new` call.");
-    let detail = Detail::Error(message);
+    let message = if let ModelListingError::TeamNotFound(team) = error {
+        format!(
+            "Team doesn't exist in db. Team={}. Create team via `/team/new` call.",
+            team.team_id
+        )
+    } else if let ModelListingError::NotAMember(denied) = error {
+        denied.to_string()
+    } else {
+        return RouteError::Dependency(source).into_response();
+    };
     let status = error.status();
+    let detail = Detail::Error(message);
     reject(Rejection { status, detail })
 }

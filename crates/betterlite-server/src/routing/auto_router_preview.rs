@@ -1,3 +1,5 @@
+#[cfg(feature = "testing")]
+pub mod fixtures;
 mod tests;
 
 use super::{capability_forecast, two_solver_classifier};
@@ -5,19 +7,18 @@ use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_router::{
     capability_classifier::validation::{validate_prompt_policy, validate_tiers},
     strategy_registration::error::RegistrationError,
-    tier_definitions::{
-        checks::{ClassifierFallback, ClassifierKind},
-        model::TierSet,
-    },
+    tier_definitions::checks::{ClassifierFallback, ClassifierKind},
+    tier_definitions::model::TierSet,
     two_solver_classifier::validation::{RouterInputs, validate_router},
 };
 use betterlite_server_inference::auto_router_preview::decision::DecisionError as Error;
 use betterlite_server_inference::auto_router_preview::{self, Request, Solver};
+use betterlite_server_inference::router_preview_validation::parse;
 use betterlite_server_management::member_router_writes::body::text;
 
 pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
-    let mut request = auto_router_preview::route_probe(bytes)?;
-    policy(&mut request)?;
+    let mut request: Request = parse(bytes)?;
+    request.validate(policy)?;
     Ok(request)
 }
 

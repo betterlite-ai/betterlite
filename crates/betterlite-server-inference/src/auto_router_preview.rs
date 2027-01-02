@@ -3,8 +3,7 @@ pub mod decision;
 pub mod document;
 pub mod saved;
 
-use self::constraints::LocPart;
-use self::{constraints::Kind, decision::DecisionError as Error};
+use self::decision::DecisionError as Error;
 use crate::router_preview_validation::{self, error::PreviewError};
 use betterlite_config::sections::{
     self,
@@ -37,6 +36,7 @@ pub enum System {
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Request {
+    #[serde(skip_serializing)]
     pub prompt: Option<String>,
     pub messages: Option<Vec<JsonObject>>,
     pub system: Option<System>,
@@ -79,8 +79,10 @@ fn project(rows: &mut [JsonObject]) -> Result<(), BodyError> {
         if !known.contains(&role) {
             fields.insert("role".to_owned(), Json::Text("function".to_owned()));
         }
-        let keys = ["role", "content", "tool_call_id"];
-        fields.retain(|key, _| keys.contains(&key.as_str()));
+        fields.retain(|key, value| {
+            matches!(key.as_str(), "role" | "content")
+                || key == "tool_call_id" && matches!(value, Json::Text(_))
+        });
         match fields.get_mut("content") {
             None | Some(Json::Null | Json::Text(_)) => {}
             Some(Json::List(parts)) => {
@@ -96,33 +98,31 @@ fn project(rows: &mut [JsonObject]) -> Result<(), BodyError> {
     Ok(())
 }
 
-pub fn route_probe(bytes: &[u8]) -> Result<Request, Error> {
-    let mut request: Request = router_preview_validation::parse(bytes)?;
-    if request.saved_model_id.as_deref() == Some("") {
-        let id = ["body", "saved_model_id"].map(|key| LocPart::Field(key.to_owned()));
-        return Err(Error::Fields(vec![Kind::Short.at(Vec::from(id))]));
-    }
-    let blank = request.prompt.as_deref().map(str::trim) == Some("");
-    let empty = request.messages.as_ref().is_some_and(Vec::is_empty);
-    if blank || empty || request.prompt.is_some() == request.messages.is_some() {
-        let reason = "provide exactly one non-empty prompt or message list".to_owned();
-        let issue = BodyError::value_error(&["body"], reason);
-        return Err(Error::Invalid(PreviewError::Body(issue)));
-    }
-    if let Some(prompt) = request.prompt.take() {
-        let row = [
-            ("role".to_owned(), Json::Text("user".to_owned())),
-            ("content".to_owned(), Json::Text(prompt)),
-        ];
-        request.messages = Some(vec![JsonObject::from(row)]);
-    }
-    request.body = transcode(&request).map_err(Error::Messages)?;
-    project(request.messages.as_deref_mut().unwrap_or_default()).map_err(PreviewError::Body)?;
-    request.check()?;
-    Ok(request)
-}
-
 impl Request {
+    pub fn validate(&mut self, policy: fn(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
+        let config = self.check().and_then(|()| policy(self));
+        self.body = transcode(self).map_err(Error::Messages)?;
+        let message = project(self.messages.as_deref_mut().unwrap_or_default()).err();
+        constraints::combine(message, config, self.saved_model_id.as_deref() == Some(""))?;
+        let blank = self.prompt.as_deref().map(str::trim) == Some("");
+        let empty = self.messages.as_ref().is_some_and(Vec::is_empty);
+        if blank || empty || self.prompt.is_some() == self.messages.is_some() {
+            let reason = "provide exactly one non-empty prompt or message list".to_owned();
+            let issue = BodyError::value_error(&["body"], reason);
+            return Err(Error::Invalid(PreviewError::Body(issue)));
+        }
+        if let Some(prompt) = self.prompt.take() {
+            let row = [
+                ("role".to_owned(), Json::Text("user".to_owned())),
+                ("content".to_owned(), Json::Text(prompt)),
+            ];
+            self.messages = Some(vec![JsonObject::from(row)]);
+            self.body
+                .insert("messages".to_owned(), transcode(&self.messages)?);
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn fields(&self) -> JsonObject {
         self.config
@@ -171,8 +171,7 @@ fn merge_params(config: &mut Settings) -> Result<(), Error> {
     let Some(overrides) = config.shift_remove("tier_model_configs") else {
         return Ok(());
     };
-    let mut entries: BTreeMap<String, Vec<TierModelEntry>> =
-        transcode(&overrides).map_err(Error::Tier)?;
+    let mut entries: BTreeMap<String, Vec<TierModelEntry>> = transcode(&overrides)?;
     // Resolve duplicate names before expanding parameters.
     let set = pools(config)?;
     if !config.contains_key("tiers") {
@@ -185,20 +184,17 @@ fn merge_params(config: &mut Settings) -> Result<(), Error> {
     let mut tiers = Settings::new();
     for (tier, pool) in set.pools {
         let options = entries.remove(&tier).unwrap_or_default();
-        let mut params = BTreeMap::from_iter(
-            options
-                .into_iter()
-                .map(|entry| (entry.model_name, entry.litellm_params)),
-        );
-        let mut models = Vec::new();
-        for entry in pool.models() {
-            let fields = params.remove(&entry.model_name);
-            models.push(TierModelEntry {
-                model_name: entry.model_name.clone(),
-                litellm_params: fields.unwrap_or_else(|| entry.params.clone()),
-            });
-        }
-        tiers.insert(tier, transcode(&models)?);
+        let pairs = options
+            .into_iter()
+            .map(|row| (row.model_name, row.litellm_params));
+        let mut params = BTreeMap::from_iter(pairs);
+        let models = pool.models().iter().map(|entry| TierModelEntry {
+            model_name: entry.model_name.clone(),
+            litellm_params: params
+                .remove(&entry.model_name)
+                .unwrap_or_else(|| entry.params.clone()),
+        });
+        tiers.insert(tier, transcode(&models.collect::<Vec<_>>())?);
     }
     config.insert("tiers".to_owned(), TierParam::Object(tiers));
     Ok(())

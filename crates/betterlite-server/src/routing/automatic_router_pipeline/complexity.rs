@@ -20,7 +20,6 @@ use betterlite_router::cache_cost_routing::{
 };
 use betterlite_router::complexity_pipeline::turn::{PendingCompaction, Semantic};
 use betterlite_router::complexity_pipeline::{Observations, PipelineError};
-use betterlite_router::complexity_placement::TierPlacement;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
@@ -76,6 +75,9 @@ pub(super) async fn route(
     let service = attempt.service;
     let shared = &service.state.shared;
     let catalog = &shared.model_cost.load().catalog;
+    let Some(claims) = &attempt.live.claims else {
+        return Err(internal("affinity cache unavailable"));
+    };
     let context = ContextPlacement {
         config: &strategy.context_window,
         deployments: &attempt.snapshot.catalog,
@@ -84,7 +86,10 @@ pub(super) async fn route(
             counter: Arc::clone(&service.state.chat_calls().map_err(internal)?.counter),
         },
     };
-    let tier = call_placement(attempt, strategy, &context)?;
+    let mut tier = placement(strategy, &context, claims);
+    let preview = attempt.preview.is_some();
+    let missing = preview && strategy.default_model.is_empty();
+    tier.default_model = tier.default_model.filter(|_| !missing);
     let config = cache_settings(attempt, marker)?;
     let sources = cache_sources(attempt, strategy, config).await;
     let chooser = sources
@@ -96,41 +101,17 @@ pub(super) async fn route(
     let routing = cache.as_ref().map(CacheCostRoutingService::routing);
     let derived = resources::registered(attempt, strategy)?;
     let price = derived.baseline(attempt, strategy);
+    let keywords = derived.keywords.as_ref();
     let ports = ComplexityPorts {
         placement: &tier,
         vision: &CatalogVision { catalog },
         eligibility: service,
         pins: shared.cache.as_ref(),
-        semantic: derived
-            .keywords
-            .as_ref()
-            .map(|index| -> &dyn Semantic { index }),
+        semantic: keywords.map(|index| -> &dyn Semantic { index }),
         cache_cost: routing.as_ref(),
-        savings_baseline: if attempt.preview.is_some() {
-            None
-        } else {
-            price.await
-        },
+        savings_baseline: if preview { None } else { price.await },
     };
     attempt.classify(call, strategy, &ports).await
-}
-
-fn call_placement<'call>(
-    attempt: &'call Attempt<'_>,
-    strategy: &'call ComplexityStrategy,
-    context: &'call ContextPlacement<'call>,
-) -> Result<TierPlacement<'call>, ErrorClass> {
-    let Some(claims) = &attempt.live.claims else {
-        return Err(internal("affinity cache unavailable"));
-    };
-    let mut tier = placement(strategy, context, claims);
-    if let Some(draft) = attempt.preview
-        && draft.default_model.is_none()
-        && !draft.config.contains_key("default_model")
-    {
-        tier.default_model = None;
-    }
-    Ok(tier)
 }
 
 struct TrustedChooser<'call> {

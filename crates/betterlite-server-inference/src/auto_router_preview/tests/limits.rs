@@ -24,10 +24,13 @@ fn auto_router_preview_boundaries() {
     route_probe(incomplete).unwrap_err();
     let mixed = br#"{"prompt":"q","complexity_router_config":{"session_affinity_ttl_seconds":0,"capability_classifier_config":{"base_threshold":0.5,"calibration":{"version":"v","slope":1}}}}"#;
     let invalid = route_probe(mixed).unwrap_err();
-    let first = invalid.source().unwrap().source().unwrap();
+    let Error::Fields(_, Some(sections)) = invalid else {
+        panic!("missing validation sources");
+    };
+    let first = sections.source().unwrap().source().unwrap();
     assert!(first.is::<ConfigError>());
     assert!(
-        matches!(invalid, Error::Sections { related, .. } if related.iter().any(|cause| {
+        matches!(sections.as_ref(), Error::Sections(_, related) if related.iter().any(|cause| {
             cause.source().unwrap().is::<serde_path_to_error::Error<serde_json::Error>>()
         }))
     );

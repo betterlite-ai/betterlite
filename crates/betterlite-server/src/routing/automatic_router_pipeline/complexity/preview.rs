@@ -1,12 +1,8 @@
 use super::super::{LiveStrategies, Message, Mutex, RouterRouteEmbedder};
-use super::{
-    Arc, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap, PreRoutingResponse, ServerHook,
-    internal, route, transcode,
-};
-use crate::routing::strategy_registration::{
-    catalog::{CatalogError, catalog_config},
-    gateway_classifiers::secret_reader,
-};
+use super::{Arc, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap, PreRoutingResponse};
+use super::{ServerHook, internal, route, transcode};
+use crate::routing::strategy_registration::catalog::{CatalogError, catalog_config};
+use crate::routing::strategy_registration::gateway_classifiers::secret_reader;
 use arc_swap::ArcSwap;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_router::{
@@ -22,10 +18,8 @@ use betterlite_router::{
     },
     tier_definitions::checks::ClassifierKind,
 };
-use betterlite_server_inference::auto_router_preview::constraints::LocPart;
-use betterlite_server_inference::auto_router_preview::{
-    Request, constraints::Kind, decision::DecisionError as Error,
-};
+use betterlite_server_inference::auto_router_preview::constraints::{Kind, LocPart};
+use betterlite_server_inference::auto_router_preview::{Request, decision::DecisionError as Error};
 use betterlite_server_management::member_router_writes::body::{CONFIG_FIELD, object, text};
 use rand::{make_rng, rngs::StdRng};
 use std::collections::BTreeMap;
@@ -134,7 +128,7 @@ async fn typesafe(hook: &ServerHook<'_>, request: &Request) -> Result<TypesafeSe
     if config.api_base.is_some() && request.saved_model_id.is_none() {
         let path = ["body", CONFIG_FIELD, "jev_classifier_config", "api_base"]
             .map(|field| LocPart::Field(field.to_owned()));
-        return Err(Error::Fields(vec![Kind::Value.at(Vec::from(path))]));
+        return Err(Error::Fields(vec![Kind::Value.at(Vec::from(path))], None));
     }
     if config.deployment_name.is_some() || config.api_base.is_some() {
         return Ok(TypesafeSecrets::default());
@@ -153,7 +147,7 @@ pub(crate) async fn preview(
     builds: Arc<Semaphore>,
 ) -> Result<Option<PreRoutingResponse>, Error> {
     let mut random = make_rng::<StdRng>();
-    let mut attempt = hook.attempt(&mut random).ok_or(Error::Missing)?;
+    let mut attempt = hook.attempt(&mut random).map_err(|_| Error::Missing)?;
     attempt.preview = Some(request);
     let catalog = Arc::clone(&attempt.snapshot.catalog);
     let permit = builds.acquire_owned().await.map_err(|_| Error::Missing)?;
