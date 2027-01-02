@@ -17,6 +17,7 @@ use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_prompts::dotprompt_compilation::init::manager::DotpromptManager;
 use tracing::dispatcher;
 
+use super::router::Loan;
 use super::{Callbacks, FactoryManager, PromptRuntime};
 
 struct Selection {
@@ -49,60 +50,23 @@ impl Selection {
         };
         select_prompt_manager(&mut dispatch, &request)
     }
-}
-
-impl PromptRuntime {
-    pub(super) async fn prepare_managers(
-        &self,
-        logging: &mut LoggingState,
-        input: &mut PromptCallRequest<'_, PromptFactoryError>,
-        tools: Option<&[JsonObject]>,
-    ) -> Result<Callbacks, PromptRuntimeError> {
-        let mut available = self.configured().await?;
-        for manager in &mut available.managers {
-            *manager = self.files.wrap(Arc::clone(manager));
-        }
-        // Only a Dotprompt with an id can open files during B8560 selection.
-        if let Some(id) = input.prompt_id
-            && available
-                .managers
-                .iter()
-                .any(|manager| manager.integration_name() == DotpromptManager::INTEGRATION_NAME)
-        {
-            let selection = Selection {
-                model: input.model.to_owned(),
-                id: id.to_owned(),
-                spec: input.prompt_spec.cloned(),
-                options: input.non_default_params.clone(),
-                tools: tools.map(<[JsonObject]>::to_vec),
-                dynamic: Json::Object(logging.callback_dynamic_params.clone()),
-                stores: self.vector_stores.store_snapshot(),
-            };
-            let candidates = Callbacks {
-                managers: mem::take(&mut available.managers),
-                factory: Arc::clone(&available.factory),
-            };
-            input.manager = self.select_on_pool(logging, selection, candidates).await?;
-        }
-        Ok(available)
-    }
 
     // Only the selector's integration stamp crosses the worker boundary. The call keeps its log even on cancellation.
     async fn select_on_pool(
-        &self,
+        self,
+        runtime: &PromptRuntime,
         logging: &mut LoggingState,
-        selection: Selection,
         candidates: Callbacks,
     ) -> Result<Option<FactoryManager>, PromptRuntimeError> {
-        let permit = Arc::clone(&self.files.slots).acquire_owned().await?;
-        let mut stamp = self.borrow_log(None)?;
+        let permit = Arc::clone(&runtime.files.slots).acquire_owned().await?;
+        let mut stamp = Loan::take(&runtime.redactor, None)?;
         let subscriber = dispatcher::get_default(Clone::clone);
-        let (selected, integration) = self
+        let (selected, integration) = runtime
             .files
             .tracker
             .spawn_blocking(move || {
                 let _guard = dispatcher::set_default(&subscriber);
-                let decision = selection.run(&mut stamp.state, candidates);
+                let decision = self.run(&mut stamp.state, candidates);
                 drop(permit);
                 (
                     decision,
@@ -120,4 +84,41 @@ impl PromptRuntime {
         }
         Ok(selected)
     }
+}
+
+pub(super) async fn prepare_managers(
+    runtime: &PromptRuntime,
+    logging: &mut LoggingState,
+    input: &mut PromptCallRequest<'_, PromptFactoryError>,
+    tools: Option<&[JsonObject]>,
+) -> Result<Callbacks, PromptRuntimeError> {
+    let mut available = runtime.configured().await?;
+    for manager in &mut available.managers {
+        *manager = runtime.files.wrap(Arc::clone(manager));
+    }
+    // Only a Dotprompt with an id can open files during B8560 selection.
+    if let Some(id) = input.prompt_id
+        && available
+            .managers
+            .iter()
+            .any(|manager| manager.integration_name() == DotpromptManager::INTEGRATION_NAME)
+    {
+        let selection = Selection {
+            model: input.model.to_owned(),
+            id: id.to_owned(),
+            spec: input.prompt_spec.cloned(),
+            options: input.non_default_params.clone(),
+            tools: tools.map(<[JsonObject]>::to_vec),
+            dynamic: Json::Object(logging.callback_dynamic_params.clone()),
+            stores: runtime.vector_stores.store_snapshot(),
+        };
+        let candidates = Callbacks {
+            managers: mem::take(&mut available.managers),
+            factory: Arc::clone(&available.factory),
+        };
+        input.manager = selection
+            .select_on_pool(runtime, logging, candidates)
+            .await?;
+    }
+    Ok(available)
 }

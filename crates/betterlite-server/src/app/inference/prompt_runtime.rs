@@ -176,7 +176,7 @@ impl PromptRuntime {
             input.manager = Some(self.files.wrap(manager));
             (Vec::new(), None)
         } else {
-            let available = self.prepare_managers(logging, input, tools).await?;
+            let available = selection::prepare_managers(self, logging, input, tools).await?;
             (available.managers, Some(available.factory))
         };
         let resolver: &dyn CompatibleLoggerFactory<PromptFactoryError> = match &factory {

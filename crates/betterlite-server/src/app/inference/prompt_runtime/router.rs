@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use betterlite_core::api::prompt_hook_dispatch::hook_call::PromptCallRequest;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::ports::{CompilePromptCall, CompiledPrompt};
 use betterlite_router_ports::completion_ports::prompts::{PromptCompiler, PromptFailure};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
@@ -30,22 +31,22 @@ impl Drop for Loan<'_> {
     }
 }
 
-impl PromptRuntime {
-    pub(super) fn borrow_log<'call>(
-        &self,
+impl<'call> Loan<'call> {
+    pub(super) fn take(
+        redactor: &Redactor,
         logging: Option<&'call LoggingHandle>,
-    ) -> Result<Loan<'call>, PromptRuntimeError> {
+    ) -> Result<Self, PromptRuntimeError> {
         let clock = Runtime {
             start: Instant::now(),
         };
-        let empty = logging_state("acompletion", None, &self.redactor, &clock, &clock)?;
+        let empty = logging_state("acompletion", None, redactor, &clock, &clock)?;
         let mut state = empty.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slot = logging.map(|handle| handle.state.as_ref());
         if let Some(shared) = slot {
             let mut held = shared.lock().unwrap_or_else(PoisonError::into_inner);
             mem::swap(&mut state, &mut held);
         }
-        Ok(Loan { state, slot })
+        Ok(Self { state, slot })
     }
 }
 
@@ -67,7 +68,7 @@ impl PromptCompiler for PromptRuntime {
         let failure = |source| PromptFailure {
             source: Box::new(source),
         };
-        let mut log = self.borrow_log(logging).map_err(failure)?;
+        let mut log = Loan::take(&self.redactor, logging).map_err(failure)?;
         let mut kwargs = call.request.clone();
         let request = PromptCallRequest {
             model: call.model,

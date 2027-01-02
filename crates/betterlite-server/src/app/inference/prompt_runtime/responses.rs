@@ -67,47 +67,43 @@ fn variables(value: Option<&JsonValue>) -> Result<Option<JsonObject>, PromptRunt
     }
 }
 
-impl PromptRuntime {
-    pub(super) async fn merge_response(
-        &self,
-        request: &MergeRequest<'_>,
-        logging: &mut LoggingState,
-    ) -> Result<MergeAnswer, PromptRuntimeError> {
-        let params = fields(request.non_default_params);
-        let mut kwargs = fields(request.request_kwargs);
-        let messages: Vec<_> = request
-            .messages
-            .iter()
-            .map(|item| decision_json(&item.message))
-            .collect();
-        let prompt_variables = variables(request.prompt_variables)?;
-        let call = PromptCallRequest {
-            model: request.model,
-            messages: &messages,
-            non_default_params: &params,
-            prompt_id: request.prompt_id,
-            prompt_variables: prompt_variables.as_ref(),
-            prompt_label: request.prompt_label,
-            prompt_version: parse_prompt_version(
-                request.prompt_version.map(decision_json).as_ref(),
-            ),
-            prompt_spec: None,
-            manager: None,
-            request_kwargs: Some(&mut kwargs),
-            injected_for_every_deployment: false,
-        };
-        let hook = Hook::Async(AsyncPromptCallRequest { call, tools: None });
-        let answer = self.dispatch(logging, hook).await?;
-        let options = merged_options(answer.non_default_params, kwargs, &params);
-        Ok(MergeAnswer {
-            model: answer.model,
-            messages: returned(request.messages, &answer.messages),
-            optional_params: options
-                .into_iter()
-                .map(|(key, value)| (key, json_value(&value)))
-                .collect(),
-        })
-    }
+async fn merge_response(
+    runtime: &PromptRuntime,
+    request: &MergeRequest<'_>,
+    logging: &mut LoggingState,
+) -> Result<MergeAnswer, PromptRuntimeError> {
+    let params = fields(request.non_default_params);
+    let mut kwargs = fields(request.request_kwargs);
+    let messages: Vec<_> = request
+        .messages
+        .iter()
+        .map(|item| decision_json(&item.message))
+        .collect();
+    let prompt_variables = variables(request.prompt_variables)?;
+    let call = PromptCallRequest {
+        model: request.model,
+        messages: &messages,
+        non_default_params: &params,
+        prompt_id: request.prompt_id,
+        prompt_variables: prompt_variables.as_ref(),
+        prompt_label: request.prompt_label,
+        prompt_version: parse_prompt_version(request.prompt_version.map(decision_json).as_ref()),
+        prompt_spec: None,
+        manager: None,
+        request_kwargs: Some(&mut kwargs),
+        injected_for_every_deployment: false,
+    };
+    let hook = Hook::Async(AsyncPromptCallRequest { call, tools: None });
+    let answer = runtime.dispatch(logging, hook).await?;
+    let options = merged_options(answer.non_default_params, kwargs, &params);
+    Ok(MergeAnswer {
+        model: answer.model,
+        messages: returned(request.messages, &answer.messages),
+        optional_params: options
+            .into_iter()
+            .map(|(key, value)| (key, json_value(&value)))
+            .collect(),
+    })
 }
 
 // B932 borrows the log for its entire call but first invokes a port without a log argument.
@@ -142,7 +138,7 @@ impl AsyncPromptPort for Responses<'_, '_, '_> {
                 source: None,
                 message: "the Responses log is in use".to_owned(),
             })?;
-        let result = self.runtime.merge_response(request, log.state).await;
+        let result = merge_response(self.runtime, request, log.state).await;
         *self.log.lock().unwrap_or_else(PoisonError::into_inner) = Some(log);
         let answer = result?;
         let _stored = self.merged.set(answer.clone());

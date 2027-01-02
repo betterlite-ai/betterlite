@@ -37,6 +37,7 @@ use super::{NO_PROMPTS, configured, register, serve_prompt, spec};
 use crate::app;
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::prompt_runtime::PromptRuntime;
+use crate::app::inference::prompt_runtime::chat::prepare_chat;
 use crate::app::inference::tests::booted_proxy::{ANSWER, CHAT, CONFIG, read};
 use crate::app::tests::started_state;
 use crate::routes::tests::executor_and_shared;
@@ -47,7 +48,7 @@ pub(super) async fn auto_detect(state: &ServerState, id: &str) -> String {
     let runtime = PromptRuntime::for_server(state);
     let mut data: JsonMap = serde_json::from_str(&format!(r#"{{"model":"gpt-4o","messages":[],"prompt_id":"{id}","prompt_variables":{{"name":"Lin"}}}}"#)).unwrap();
     let mut log = logging_state();
-    runtime.prepare_chat(&mut log, &mut data).await.unwrap();
+    prepare_chat(runtime, &mut log, &mut data).await.unwrap();
     serde_json::to_string(&data["messages"]).unwrap()
 }
 
@@ -331,7 +332,7 @@ async fn a_prefix_winner_leaves_the_callback_directory_cold() {
         r#"{"model":"litellm_agent/target","messages":[],"prompt_id":"greeting"}"#,
     )
     .unwrap();
-    runtime.prepare_chat(&mut log, &mut data).await.unwrap();
+    prepare_chat(runtime, &mut log, &mut data).await.unwrap();
     assert_eq!(data["model"], "target");
     fs::write(&path, "User: After {{name}}").unwrap();
     assert!(auto_detect(&state, "greeting").await.contains("After Lin"));
@@ -387,9 +388,7 @@ async fn failed_prefix_is_initialized_once_per_dispatch(#[case] configured_name:
     let mut log = logging_state();
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gitlab/writer","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#).unwrap();
     let (logs, guard) = capture_logs(Level::ERROR);
-    let request = runtime
-        .prepare_chat(&mut log, &mut data)
-        .with_current_subscriber();
+    let request = prepare_chat(runtime, &mut log, &mut data).with_current_subscriber();
     drop(guard);
     request.await.unwrap();
     assert_eq!(

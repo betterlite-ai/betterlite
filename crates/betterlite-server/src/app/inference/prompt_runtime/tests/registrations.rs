@@ -30,6 +30,7 @@ use super::{
 };
 use crate::app::inference::chat_stream::tests::logging_state;
 use crate::app::inference::prompt_runtime::PromptRuntime;
+use crate::app::inference::prompt_runtime::chat::prepare_chat;
 use crate::guardrails::pre_call_hook::prompt::process_prompt_template;
 
 #[tokio::test]
@@ -55,7 +56,7 @@ async fn registered_objects_keep_their_place_and_detect_the_backend_id() {
     assert!(!Arc::ptr_eq(&explicit, &managers[2]));
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"greeting","prompt_variables":{"name":"Lin"}}"#).unwrap();
     let mut log = logging_state();
-    runtime.prepare_chat(&mut log, &mut data).await.unwrap();
+    prepare_chat(runtime, &mut log, &mut data).await.unwrap();
     assert!(
         serde_json::to_string(&data["messages"])
             .unwrap()
@@ -231,7 +232,7 @@ async fn directory_load_waits_for_a_permit_without_holding_the_registry() {
     let mut log = logging_state();
     let mut data: JsonMap =
         serde_json::from_str(r#"{"model":"gpt-4o","messages":[],"prompt_id":"late"}"#).unwrap();
-    let mut pending = Box::pin(runtime.prepare_chat(&mut log, &mut data));
+    let mut pending = Box::pin(prepare_chat(runtime, &mut log, &mut data));
     assert!(pending.as_mut().now_or_never().is_none());
     let writable = state.shared.prompts.try_write().unwrap();
     drop(writable);

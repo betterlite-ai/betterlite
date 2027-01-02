@@ -49,6 +49,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::PromptRuntime;
+use super::chat::prepare_chat;
 use super::responses::Responses;
 use super::transport::outbound;
 use crate::app;
@@ -164,7 +165,9 @@ async fn directory_reaches_factory() {
     );
     let mut logging = logging_state();
     let mut data: JsonMap = serde_json::from_str(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"and you?"}],"prompt_id":"greeting","prompt_variables":{"name":"Ada"},"tools":[]}"#).unwrap();
-    runtime.prepare_chat(&mut logging, &mut data).await.unwrap();
+    prepare_chat(runtime, &mut logging, &mut data)
+        .await
+        .unwrap();
     assert_eq!(data["model"], "gpt-4");
     assert!(!data.contains_key("tools"));
     let rendered = serde_json::to_string(&data["messages"]).unwrap();
@@ -465,7 +468,9 @@ async fn the_pre_call_consumes_a_registry_prompt_once() {
         "{rendered}"
     );
     let once = data.clone();
-    runtime.prepare_chat(&mut logging, &mut data).await.unwrap();
+    prepare_chat(runtime, &mut logging, &mut data)
+        .await
+        .unwrap();
     assert_eq!(data, once);
     let remaining: JsonObject =
         serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
@@ -543,7 +548,9 @@ async fn no_controls_leave_the_request_alone() {
     let mut data: JsonMap =
         serde_json::from_str(r#"{"model":"ordinary","messages":[],"tools":[]}"#).unwrap();
     let before = data.clone();
-    runtime.prepare_chat(&mut logging, &mut data).await.unwrap();
+    prepare_chat(runtime, &mut logging, &mut data)
+        .await
+        .unwrap();
     assert_eq!(data, before);
 }
 

@@ -13,6 +13,7 @@ use betterlite_sdk::completion_request::ports::{
     CacheSeedRequest, PromptManagement, PromptManagementError, PromptOutcome, PromptRequest,
 };
 
+use super::router::Loan;
 use super::{Hook, PromptRuntime, merged_options};
 use betterlite_core::api::responses_create_call::deps::prompt_status;
 use betterlite_core::api::responses_provider_selection::prompting::PromptRuntimeError;
@@ -89,7 +90,7 @@ impl SdkPrompts {
         request: PromptRequest,
         form: Form<'_>,
     ) -> Result<PromptOutcome, PromptRuntimeError> {
-        let mut logging = self.runtime.borrow_log(self.logging.as_ref())?;
+        let mut logging = Loan::take(&self.runtime.redactor, self.logging.as_ref())?;
         let messages: Vec<Json> = transcode(&request.messages)?;
         let mut kwargs = request.non_default_params.clone();
         let call = PromptCallRequest {
