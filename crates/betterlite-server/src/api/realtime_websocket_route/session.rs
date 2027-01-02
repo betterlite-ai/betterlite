@@ -18,6 +18,7 @@ use betterlite_core::api::realtime_contracts::transport::WebSocketScope;
 use betterlite_core::api::realtime_session_state::logging::SUCCESS_LOGGED_KEY;
 use betterlite_core::api::realtime_websocket_route::{Cleanup, Failure, Query};
 use betterlite_openai::openai_base_config::Object;
+use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use std::sync::{Arc, Mutex as StateLock, OnceLock};
 use tokio::sync::Mutex;
@@ -60,10 +61,10 @@ impl Session {
         self.resources.finish(cleanup).await;
     }
 
-    async fn prepare(
+    fn prepare(
         &mut self,
         query: &IndexMap<String, String>,
-    ) -> Result<PreCallOutput, PreCallError> {
+    ) -> BoxFuture<'_, Result<PreCallOutput, PreCallError>> {
         let mut data = Object::new();
         data.insert("model".to_owned(), JsonValue::String(self.model.clone()));
         let params = query
@@ -96,7 +97,7 @@ impl Session {
             model: Some(&self.model),
             skip_guardrails: false,
         };
-        self.routes.pre_call.pre_call(input).await
+        self.routes.pre_call.pre_call(input)
     }
 
     async fn forward(
