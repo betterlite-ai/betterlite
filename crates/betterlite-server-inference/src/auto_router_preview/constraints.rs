@@ -122,10 +122,9 @@ impl Model {
                 continue;
             }
             path.push(LocPart::Field(key.to_owned()));
-            let issue = match value {
-                Some(input) => self.check(key, input, path, issues),
-                None => Some(Kind::Missing),
-            };
+            let issue = value.map_or(Some(Kind::Missing), |input| {
+                self.check(key, input, path, issues)
+            });
             if let Some(kind) = issue {
                 issues.push((path.clone(), kind));
             }
@@ -145,7 +144,7 @@ impl Model {
             }
         }
         // Pydantic runs an after-validator only when all fields of this model passed.
-        if start == issues.len() && self.invalid(row) {
+        if start == issues.len() && values::invalid(self, row) {
             issues.push((path.clone(), Kind::Value));
         }
     }
@@ -173,13 +172,7 @@ impl Model {
     ) -> Option<Kind> {
         match (self, key, value) {
             (Self::Router, RULES, Json::List(rows)) => {
-                for (index, item) in rows.iter().enumerate() {
-                    if let Json::Object(rule) = item {
-                        path.push(LocPart::Index(index));
-                        Self::Keyword.collect(rule, path, issues);
-                        let _field = path.pop();
-                    }
-                }
+                keywords(rows, path, issues);
             }
             (Self::Keyword, "keywords", Json::List(words)) if words.is_empty() => {
                 return Some(Kind::Empty);
@@ -188,9 +181,19 @@ impl Model {
                 let model = self.child(key)?;
                 model.collect(child, path, issues);
             }
-            _ => return self.scalar(key, value),
+            _ => return values::scalar(self, key, value),
         }
         None
+    }
+}
+
+fn keywords(rows: &[Json], path: &mut Vec<LocPart>, issues: &mut Vec<Issue>) {
+    for (index, item) in rows.iter().enumerate() {
+        if let Json::Object(rule) = item {
+            path.push(LocPart::Index(index));
+            Model::Keyword.collect(rule, path, issues);
+            let _field = path.pop();
+        }
     }
 }
 
