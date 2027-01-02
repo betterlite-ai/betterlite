@@ -6,6 +6,7 @@ use betterlite_config::sections::prompt_cache_accounting::{CacheTtl, Settings};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rstest::rstest;
 
@@ -123,4 +124,41 @@ async fn unmatched_configured_point_does_not_trigger_a_second_pass() {
         Some(&serde_json::from_str::<Json>(SYSTEM).unwrap())
     );
     assert!(!body.contains_key("cache_control_injection_points"));
+}
+
+#[tokio::test]
+async fn router_dispatch_uses_environment_defaults() {
+    let wire = r#"{"environment":{
+        "ANTHROPIC_API_KEY":"sk-test",
+        "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING":"TRUE",
+        "LITELLM_ANTHROPIC_PROMPT_CACHING_TTL":"5m"
+    }}"#;
+    let session = MessagesCore::build(wire, SecretLookup::environment_only()).unwrap();
+    let server = serve(
+        reply("200 OK", &[], r#"{"type":"message"}"#),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let address = server.address;
+    let payload = format!(
+        r#"{{
+            "request":{{
+                "model":"claude-sonnet-4-5",
+                "messages":[{{"role":"user","content":"hi"}}],
+                "max_tokens":16,
+                "api_base":"http://{address}"
+            }},
+            "forwarded":{{"enable_prompt_caching":false}}
+        }}"#
+    );
+    session
+        .dispatch(serde_json::from_str(&payload).unwrap())
+        .await
+        .unwrap();
+    let body: Extra = serde_json::from_str(&server.finish().unwrap().body).unwrap();
+    let turns: Json = serde_json::from_str(
+        r#"[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral","ttl":"5m"}}]}]"#,
+    ).unwrap();
+    assert_eq!(body.get("messages"), Some(&turns));
+    assert!(!body.contains_key("enable_prompt_caching"));
 }
