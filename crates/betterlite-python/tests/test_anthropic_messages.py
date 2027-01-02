@@ -1,7 +1,7 @@
 import asyncio
 import importlib
 import inspect
-from collections.abc import Coroutine, Mapping
+from collections.abc import Coroutine, Mapping, Sequence
 from types import ModuleType
 from typing import Final, Literal, Protocol, TypeAlias, TypedDict
 
@@ -88,7 +88,7 @@ class CommonCall(TypedDict):
 
 
 class CacheOptions(TypedDict, total=False):
-    cache_control_injection_points: list[CacheControlInjectionPoint] | list[JsonValue]
+    cache_control_injection_points: Sequence[CacheControlInjectionPoint | JsonValue]
     enable_prompt_caching: bool
 
 
@@ -387,6 +387,34 @@ def test_cache_typed_points(monkeypatch: pytest.MonkeyPatch, entry: CacheEntry) 
     body = cache_body(entry=entry, cache_control_injection_points=points)
     assert_cached_turn(body, {"type": "ephemeral", "ttl": "1h"})
     assert body["system"] == SYSTEM_BLOCKS
+
+
+def test_cache_inline_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    with MessagesServer() as server:
+        call = common_call(server.url)
+        # Both literals need their type context from the public function signature.
+        sync = create(
+            **call,
+            system=SYSTEM_BLOCKS,
+            cache_control_injection_points=[{
+                "location": "message", "role": "user", "index": None,
+                "control": {"type": "ephemeral", "ttl": "1h"},
+            }],
+        )
+        pending = acreate(
+            **call,
+            system=SYSTEM_BLOCKS,
+            cache_control_injection_points=[{
+                "location": "message", "role": "user", "index": None,
+                "control": {"type": "ephemeral", "ttl": "1h"},
+            }],
+        )
+        assert own_dict(sync) == own_dict(asyncio.run(pending)) == RESPONSE
+        first, second = server.calls
+    assert first["body"] == second["body"]
+    assert_cached_turn(first["body"], {"type": "ephemeral", "ttl": "1h"})
+    assert first["body"]["system"] == SYSTEM_BLOCKS
 
 
 def test_cache_global(monkeypatch: pytest.MonkeyPatch) -> None:

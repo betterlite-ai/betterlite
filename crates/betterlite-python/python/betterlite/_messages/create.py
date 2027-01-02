@@ -1,4 +1,4 @@
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Sequence
 from typing import TypeAlias
 
 from pydantic import JsonValue
@@ -28,7 +28,7 @@ class _CommonKwargs(TypedDict, total=False):
 
 
 class MessageKwargs(_CommonKwargs, total=False):
-    cache_control_injection_points: list[CacheControlInjectionPoint] | list[JsonValue] | None
+    cache_control_injection_points: Sequence[CacheControlInjectionPoint | JsonValue] | None
 
 
 class _HandlerKwargs(_CommonKwargs, total=False):
@@ -38,10 +38,9 @@ class _HandlerKwargs(_CommonKwargs, total=False):
 def _handler_kwargs(kwargs: MessageKwargs) -> _HandlerKwargs:
     common: _CommonKwargs = kwargs
     normalized: _HandlerKwargs = {}
-    if "cache_control_injection_points" in kwargs:
-        normalized["cache_control_injection_points"] = JSON.validate_python(
-            kwargs["cache_control_injection_points"]
-        )
+    points = kwargs.get("cache_control_injection_points")
+    if points is not None:
+        normalized["cache_control_injection_points"] = JSON.validate_python(list(points))
     return {**common, **normalized}
 
 
