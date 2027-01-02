@@ -45,7 +45,7 @@ pub(super) const LLM: &str = r#""classifier_type":"llm","classifier_llm_config":
 
 pub(super) const LOCAL: &str = r#""classifier_type":"heuristic""#;
 pub(super) const LIMITED: &str = r#"{"user_role":"proxy_admin","models":["large"]}"#;
-const MODELS: &str = r#"[{"model_name":"outside","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini","input_cost_per_token":0.000001}},{"model_name":"large","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"judge","litellm_params":{"model":"openai/gpt-4o-mini"}}]"#;
+const MODELS: &str = r#"[{"model_name":"outside","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"fast","litellm_params":{"model":"openai/gpt-4o-mini","input_cost_per_token":0.000001}},{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini"}},{"model_name":"large","litellm_params":{"model":"openai/gpt-4o"}},{"model_name":"judge","litellm_params":{"model":"openai/gpt-4o-mini"}}]"#;
 
 pub(super) struct Judge {
     pub(super) calls: AtomicUsize,
@@ -151,14 +151,14 @@ pub(super) async fn post_body(
     (status, serde_json::from_slice(&data).unwrap())
 }
 
-pub(super) async fn adaptive() -> (ModelDeclaration, JsonObject) {
+pub(super) async fn adaptive() -> (ModelDeclaration, JsonObject, JsonObject) {
     let state = state_for(&empty_config());
     let _judge = register(&state, false).await;
     let live = state.shared.strategies.get().unwrap();
     let router = state.shared.router.get().unwrap();
     let mut catalog = (*router.catalog_snapshot()).clone();
     let updated = DeploymentSpec {
-        model_name: "live".to_owned(),
+        model_name: "live-candidate".to_owned(),
         model_info: serde_json::from_str(r#"{"db_model":true,"adaptive_router_preferences":{"quality_tier":2,"strengths":["general"]}}"#).unwrap(),
         litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o-mini","input_cost_per_token":0.000002}"#).unwrap(),
         extra: JsonObject::new(),
@@ -167,7 +167,7 @@ pub(super) async fn adaptive() -> (ModelDeclaration, JsonObject) {
     let mut marker = DeploymentSpec {
         model_name: "draft".to_owned(),
         model_info: JsonObject::new(),
-        litellm_params: serde_json::from_str(r#"{"model":"auto_router/complexity_router","complexity_router_config":{"adaptive":true,"tiers":{"SIMPLE":["live","small"]}}}"#).unwrap(),
+        litellm_params: serde_json::from_str(r#"{"model":"auto_router/complexity_router","complexity_router_config":{"adaptive":true,"tiers":{"MEDIUM":"live-candidate","COMPLEX":"fast"}}}"#).unwrap(),
         extra: JsonObject::new(),
     };
     let secrets = TypesafeSecrets::default();
@@ -176,10 +176,19 @@ pub(super) async fn adaptive() -> (ModelDeclaration, JsonObject) {
         .facts
         .models;
     *router.catalog.write().unwrap() = Arc::new(catalog);
-    let config = r#"{"adaptive":true,"adaptive_weights":{"quality":0,"cost":1},"tier_distance_penalty":0,"adaptive_eligible":"all","tiers":{"MEDIUM":"live","COMPLEX":"small"}}"#;
-    let (status, result) = send(&state, ADMIN, config).await;
+    let body = r#"{"prompt":"hello","complexity_router_config":{"adaptive":true,"adaptive_weights":{"quality":0,"cost":1},"tier_distance_penalty":0,"adaptive_eligible":"all","tiers":{"MEDIUM":"live-candidate","COMPLEX":"fast"}}}"#;
+    let (status, result) = post_body(&state, ADMIN, body.to_owned()).await;
     assert_eq!(status, 200, "{result:?}");
-    (facts.pop().unwrap(), result)
+    let mut changed = (*router.catalog_snapshot()).clone();
+    let candidate = changed.models.last_mut().unwrap();
+    candidate
+        .litellm_params
+        .shift_remove("input_cost_per_token")
+        .unwrap();
+    *router.catalog.write().unwrap() = Arc::new(changed);
+    let (new_status, repriced) = post_body(&state, ADMIN, body.to_owned()).await;
+    assert_eq!(new_status, 200, "{repriced:?}");
+    (facts.pop().unwrap(), result, repriced)
 }
 
 pub(super) async fn cross_team() -> (u16, JsonObject) {

@@ -3,9 +3,13 @@ use super::{Json, http};
 use rust_decimal::Decimal;
 #[tokio::test]
 async fn auto_router_preview_behaviors() {
-    let (model, selected) = http::adaptive().await;
-    assert_eq!(selected["routed_model"], Json::Text("small".to_owned()));
-    assert_eq!(model.model_name, "live");
+    let (model, selected, repriced) = Box::pin(http::adaptive()).await;
+    assert_eq!(selected["routed_model"], Json::Text("fast".to_owned()));
+    assert_eq!(
+        repriced["routed_model"],
+        Json::Text("live-candidate".to_owned())
+    );
+    assert_eq!(model.model_name, "live-candidate");
     assert_eq!(model.params_cost, Some(Decimal::new(2, 6)));
     assert_eq!(model.preferences.unwrap().quality_tier, 2);
     let (status, body) = http::cross_team().await;

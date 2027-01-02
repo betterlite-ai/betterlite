@@ -7,11 +7,22 @@ probes:
       auto_router_preview:
         body: '{"prompt":"Hello","complexity_router_config":{}}'
         pad: true
+        preview: '{"prompt":"q","complexity_router_config":{"classifier_fallback":"default_model","tiers":{"SIMPLE":"small","MEDIUM":"small"}}}'
 compare:
   ignore: []
   expected_difference:
-    - pointer: /output/auto_router_preview
+    - pointer: /output/auto_router_preview/status
       why: The native parser rejects requests over 1 MiB before decoding.
       link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L479
-      reference: {status: 200, body: {messages: [{role: user, content: Hello}]}}
-      rust: {status: 422, body: null}
+      reference: 200
+      rust: 422
+    - pointer: /output/auto_router_preview/body
+      why: Only the reference builds a message from the oversized request.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/auto_router_endpoints.py#L143
+      reference: {messages: [{role: user, content: Hello}]}
+      rust: null
+    - pointer: /output/auto_router_preview/preview_status
+      why: The separate HTTP request omits both defaults. LiteLLM constructs the router outside its exception handler, while betterlite reports a configuration error.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1372-L1381
+      reference: 500
+      rust: 400
