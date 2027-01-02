@@ -38,9 +38,9 @@ class _HandlerKwargs(_CommonKwargs, total=False):
 def _handler_kwargs(kwargs: MessageKwargs) -> _HandlerKwargs:
     common: _CommonKwargs = kwargs
     normalized: _HandlerKwargs = {}
-    points = kwargs.get("cache_control_injection_points")
-    if points is not None:
-        normalized["cache_control_injection_points"] = JSON.validate_python(list(points))
+    if (points := kwargs.get("cache_control_injection_points")) is not None:
+        items: list[CacheControlInjectionPoint | JsonValue] = list(points)
+        normalized["cache_control_injection_points"] = JSON.validate_python(items)
     return {**common, **normalized}
 
 

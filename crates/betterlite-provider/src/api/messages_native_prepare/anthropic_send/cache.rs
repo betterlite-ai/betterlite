@@ -85,11 +85,11 @@ impl ModelFacts for CallFacts<'_> {
 
 impl CacheFacts for CallFacts<'_> {
     fn supports_prompt_caching(&self, model: &str, provider: &str) -> bool {
-        // The gateway already expanded its snapshot. A raw map can still lack alias rows.
-        // The catalog's adopted size counts aliases and excludes the fallback rule block.
         let entries = &self.host.map.entries;
+        // The catalog's adopted size counts aliases and excludes the fallback rule block.
         let reserved = usize::from(entries.contains_key("fallback_generalizations"));
-        let needs_aliases = entries.len().saturating_sub(reserved) < self.host.catalog.adopted_size;
+        let model_count = entries.len().saturating_sub(reserved);
+        let needs_aliases = model_count < self.host.catalog.adopted_size;
         let Ok(expanded) = needs_aliases.then(|| finalize(entries.clone())).transpose() else {
             return false;
         };
