@@ -78,6 +78,7 @@ impl AsyncPromptPort for ScriptedPort {
     ) -> Result<MergeAnswer, PromptManagerError> {
         let Some(answer) = &self.answer else {
             return Err(PromptManagerError {
+                source: None,
                 message: String::from("the case configured no hook answer"),
             });
         };
@@ -101,6 +102,7 @@ impl AsyncPromptPort for ScriptedPort {
             | Json::Text(_)
             | Json::List(_)
             | Json::Object(_)) => transcode(value).map_err(|error| PromptManagerError {
+                source: None,
                 message: error.to_string(),
             })?,
         };
