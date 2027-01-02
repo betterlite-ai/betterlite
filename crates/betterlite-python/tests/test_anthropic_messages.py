@@ -28,7 +28,6 @@ from messages_server import (
     TOOL_CHOICE,
     TOOLS,
     MessagesServer,
-    ReferenceSync,
     recorded_header,
     reference_dict,
     reference_stream_async,
@@ -73,7 +72,6 @@ CONTAINER: Final[dict[str, JsonValue]] = {"skills": []}
 USER_POINTS: Final[list[JsonValue]] = [{"location": "message", "role": "user"}]
 LITELLM: ModuleType = importlib.import_module("litellm")
 BETTERLITE: ModuleType = betterlite
-OUR_MESSAGES: ReferenceSync = importlib.import_module("betterlite.anthropic_interface.messages")
 
 Answer: TypeAlias = dict[str, JsonValue] | MessagesStream
 OwnAnswer: TypeAlias = Answer | Coroutine[None, None, Answer]
@@ -325,22 +323,24 @@ def cache_globals(
 
 
 async def matched_body(
-    server: MessagesServer, call: dict[str, JsonValue]
+    server: MessagesServer, answer: OwnAnswer, **options: JsonValue
 ) -> dict[str, JsonValue]:
+    call = reference_call(server.url)
+    call["system"] = SYSTEM_BLOCKS
+    call.update(options)
     reference = reference_dict(await LITELLM_ASYNC.acreate(**call))
     ours, theirs = server.calls
-    assert reference == RESPONSE
+    assert own_dict(answer) == reference == RESPONSE
     assert ours["body"] == theirs["body"]
     return ours["body"]
 
 
-def cache_body(**options: JsonValue) -> dict[str, JsonValue]:
+def cache_body(model: str = MODEL) -> dict[str, JsonValue]:
     with MessagesServer() as server:
-        call = reference_call(server.url)
-        call.update(options)
-        ours = reference_dict(OUR_MESSAGES.create(**call))
-        assert ours == RESPONSE
-        return asyncio.run(matched_body(server, call))
+        call = common_call(server.url)
+        call["model"] = model
+        ours = create(**call, system=SYSTEM_BLOCKS)
+        return asyncio.run(matched_body(server, ours, model=model))
 
 
 def assert_cached_turn(body: dict[str, JsonValue], control: dict[str, JsonValue]) -> None:
@@ -356,51 +356,97 @@ def assert_default_marks(body: dict[str, JsonValue], control: dict[str, JsonValu
 
 def test_cache_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
-    body = cache_body(cache_control_injection_points=USER_POINTS, system=SYSTEM_BLOCKS)
+    with MessagesServer() as server:
+        ours = create(
+            **common_call(server.url),
+            system=SYSTEM_BLOCKS,
+            cache_control_injection_points=USER_POINTS,
+        )
+        body = asyncio.run(matched_body(server, ours, cache_control_injection_points=USER_POINTS))
     assert_cached_turn(body, {"type": "ephemeral"})
     assert body["system"] == SYSTEM_BLOCKS
 
 
 def test_cache_global(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=True)
-    body = cache_body(system=SYSTEM_BLOCKS)
+    body = cache_body()
+    assert_default_marks(body, {"type": "ephemeral"})
+
+
+def test_cache_unmapped_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=True)
+    model = "claude-sonnet-4-7"
+    body = cache_body(model)
+    assert body["model"] == model
     assert_default_marks(body, {"type": "ephemeral"})
 
 
 @pytest.mark.parametrize("ttl", ["1h", "5m"])
 def test_cache_ttl(monkeypatch: pytest.MonkeyPatch, ttl: str) -> None:
     cache_globals(monkeypatch, enabled=True, ttl=ttl)
-    body = cache_body(system=SYSTEM_BLOCKS)
+    body = cache_body()
     assert_default_marks(body, {"type": "ephemeral", "ttl": ttl})
 
 
 def test_cache_request_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
-    body = cache_body(system=SYSTEM_BLOCKS, enable_prompt_caching=True)
+    with MessagesServer() as server:
+        ours = create(**common_call(server.url), system=SYSTEM_BLOCKS, enable_prompt_caching=True)
+        body = asyncio.run(matched_body(server, ours, enable_prompt_caching=True))
     assert_default_marks(body, {"type": "ephemeral"})
     assert "enable_prompt_caching" not in body
+
+
+async def async_user_point(server: MessagesServer) -> dict[str, JsonValue]:
+    ours = await anthropic_messages(
+        **common_call(server.url),
+        system=SYSTEM_BLOCKS,
+        cache_control_injection_points=USER_POINTS,
+    )
+    return await matched_body(server, ours, cache_control_injection_points=USER_POINTS)
 
 
 def test_cache_async_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
     with MessagesServer() as server:
+        body = asyncio.run(async_user_point(server))
+    assert_cached_turn(body, {"type": "ephemeral"})
+    assert body["system"] == SYSTEM_BLOCKS
+
+
+def test_cache_acreate_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=False)
+    with MessagesServer() as server:
         ours = asyncio.run(
-            anthropic_messages(
+            acreate(
                 **common_call(server.url),
+                system=SYSTEM_BLOCKS,
                 cache_control_injection_points=USER_POINTS,
+                enable_prompt_caching=True,
             )
         )
-        call = reference_call(server.url)
-        call["cache_control_injection_points"] = USER_POINTS
-        body = asyncio.run(matched_body(server, call))
-    assert own_dict(ours) == RESPONSE
+        body = asyncio.run(
+            matched_body(
+                server, ours, cache_control_injection_points=USER_POINTS, enable_prompt_caching=True
+            )
+        )
     assert_cached_turn(body, {"type": "ephemeral"})
+    assert body["system"] == SYSTEM_BLOCKS
+    assert "enable_prompt_caching" not in body
+
+
+def test_cache_async_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_globals(monkeypatch, enabled=True, ttl="1h")
+    with MessagesServer() as server:
+        ours = asyncio.run(acreate(**common_call(server.url), system=SYSTEM_BLOCKS))
+        body = asyncio.run(matched_body(server, ours))
+    assert_default_marks(body, {"type": "ephemeral", "ttl": "1h"})
 
 
 def test_cache_off(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_globals(monkeypatch, enabled=False)
     monkeypatch.setenv("LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING", "true")
-    body = cache_body(system=SYSTEM_BLOCKS)
+    body = cache_body()
     assert body["messages"] == MESSAGES
     assert body["system"] == SYSTEM_BLOCKS
     assert "cache_control" not in body
