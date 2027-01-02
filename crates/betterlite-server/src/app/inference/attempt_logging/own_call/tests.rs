@@ -36,6 +36,8 @@ pub(crate) struct OwnEvent {
     pub(crate) overhead: Option<Decimal>,
     pub(crate) response_time: Decimal,
     pub(crate) provider: Option<String>,
+    // the payload's model, rebuilt from the state's model and provider
+    pub(crate) model: String,
 }
 
 impl From<&LoggerEvent> for OwnEvent {
@@ -59,6 +61,7 @@ impl From<&LoggerEvent> for OwnEvent {
                 .map(|value| value.0),
             response_time: payload.response_time,
             provider: payload.custom_llm_provider.clone(),
+            model: payload.model.clone(),
         }
     }
 }

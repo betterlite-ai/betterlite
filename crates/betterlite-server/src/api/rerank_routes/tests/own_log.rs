@@ -190,3 +190,38 @@ async fn own_log_a_held_credential_read_counts_as_overhead() {
     );
     upstream.finish().unwrap();
 }
+
+// get_llm_provider keeps a namespaced model whole when the call names its provider, so the hit logs the model the miss did
+#[tokio::test(flavor = "multi_thread")]
+async fn own_log_a_cached_namespaced_rerank_hit_logs_the_whole_model() {
+    let reply_body = r#"{"request_id":"rerank-fixture","scores":[0.75,0.25],"input_tokens":3}"#;
+    let upstream = serve(reply("200 OK", &HEADERS, reply_body), Duration::ZERO).unwrap();
+    let source = format!(
+        "environment_variables:\n  DEEPINFRA_API_BASE: http://{}\n  DEEPINFRA_API_KEY: sk-test\nmodel_list: []\n",
+        upstream.address
+    );
+    let state = server(&source);
+    cache_locally(&state, false);
+    let app = routes(&state, None).layer(Extension(master_caller()));
+    let logged = record_own(&state);
+    let body = r#"{"model":"BAAI/bge-reranker-v2-m3","custom_llm_provider":"deepinfra","query":"q","documents":["a","b"]}"#;
+    let missed = app
+        .clone()
+        .oneshot(request(PATH, body, Some(CALL_ID)))
+        .await
+        .unwrap();
+    assert_eq!(missed.status(), StatusCode::OK);
+    cache_written(&state).await;
+    let exchange = exchanged(app, request(PATH, body, Some(HIT_ID)), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    drain_tasks(&state).await;
+    let successes = logged.successes();
+    let (hit, miss) = hit_and_miss(&successes);
+    assert_eq!(hit.provider.as_deref(), Some("deepinfra"));
+    assert!(
+        hit.model.contains("BAAI/bge-reranker-v2-m3"),
+        "{}",
+        hit.model
+    );
+    assert_eq!(hit.model, miss.model);
+}

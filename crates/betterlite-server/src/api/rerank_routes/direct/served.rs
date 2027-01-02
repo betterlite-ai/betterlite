@@ -75,7 +75,7 @@ impl DirectRerank {
         let update = MetadataUpdate {
             logging: Some(handed.unwrap_or(&handle)),
             call_type: ARERANK,
-            model: Some(call.model),
+            model: Some(stamped),
             request: call.request,
             times: CallTimes {
                 start: call.start,
@@ -115,10 +115,16 @@ impl DirectRerank {
             let slug = identity.provider.slug().to_owned();
             let mut state = lent.state.lock().unwrap_or_else(PoisonError::into_inner);
             let text = Json::Text(slug.clone());
+            state
+                .litellm_params
+                .insert(PROVIDER.to_owned(), text.clone());
+            let params = Json::Object(state.litellm_params.clone());
             let details = &mut state.model_call_details;
-            details.insert(PROVIDER.to_owned(), text.clone());
-            state.litellm_params.insert(PROVIDER.to_owned(), text);
+            details.insert(PROVIDER.to_owned(), text);
+            details.insert("litellm_params".to_owned(), params);
+            details.insert("model".to_owned(), Json::Text(identity.model.clone()));
             state.custom_llm_provider = Some(slug);
+            state.model.clone_from(&identity.model);
             drop(state);
             call.replayed = Some(identity.model);
         }
