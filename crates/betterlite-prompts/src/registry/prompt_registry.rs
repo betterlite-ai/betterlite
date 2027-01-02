@@ -43,7 +43,7 @@ impl InMemoryPromptRegistry {
             key.to_owned(),
             Registration {
                 credential,
-                ..Registration::default()
+                managers: Arc::default(),
             },
         );
         if let Some(registry) = self.callbacks.upgrade() {
