@@ -32,7 +32,7 @@ use betterlite_redis::request_batch::lock;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use betterlite_server_mcp::lens_billing::completion::{BillingError, ReserveBudget, complete};
-use betterlite_server_mcp::lens_billing::internal_request::{CHAT_PATH, Incoming};
+use betterlite_server_mcp::lens_billing::internal_request::{CHAT_PATH, Incoming, MessagePrivacy};
 use chrono::Utc;
 use opentelemetry::Context;
 use rstest::rstest;
@@ -291,8 +291,12 @@ fn application(server: &Arc<ServerState>, ledger: &Arc<Ledger>, plan: Plan) -> R
         let billing_ports = Arc::clone(&shared);
         async move {
             let incoming = Incoming {
+                scheme: None,
                 client: Some(PEER),
-                ..Incoming::default()
+                x_forwarded_for: None,
+                x_forwarded_proto: None,
+                host: None,
+                privacy: MessagePrivacy::default(),
             };
             match complete(&billing_ports, KEY_HASH, &ANALYSIS, &plan, &incoming).await {
                 Ok(_) => StatusCode::OK,
