@@ -1,17 +1,15 @@
-import sys
 from types import ModuleType
-from unittest.mock import patch
 
 import httpx
 from fastapi import FastAPI
+from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.management_endpoints import prompt_cache_prediction, prompt_caching_requests
-from litellm.proxy.management_endpoints.prompt_cache_prediction import UserAPIKeyAuth
 from litellm.router import Router
 from litellm.types.router import Deployment
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
-from b1657.fixtures.world import AuthAnswer, AuthCheck, Overrides
+from b1657.fixtures.world import AuthAnswer, AuthCheck, Overrides, proxy_modules
 
 
 class Input(TypedDict):
@@ -25,9 +23,7 @@ class Input(TypedDict):
 class Logging:
     def __init__(self) -> None:
         self.hook_reads: list[str] = []
-
-    def get_proxy_hook(self, name: str) -> None:
-        self.hook_reads.append(name)
+        self.get_proxy_hook = self.hook_reads.append
 
 
 class Proxy(ModuleType):
@@ -35,15 +31,15 @@ class Proxy(ModuleType):
         super().__init__("litellm.proxy.proxy_server")
         router = Router()
         for identifier in ("current", "candidate"):
-            deployment = Deployment.model_validate({
+            fields: dict[str, JsonValue] = {
                 "model_name": identifier,
                 "litellm_params": {
                     "model": "anthropic/claude-test",
                     "api_key": "sk-ant-api03-fixture",
                 },
                 "model_info": {"id": identifier},
-            })
-            router.add_deployment(deployment)
+            }
+            router.add_deployment(TypeAdapter(Deployment).validate_python(fields))
         self.llm_router = None if value["mode"] == "no_router" else router
         self.prisma_client = None
         self.user_api_key_cache = None
@@ -60,7 +56,7 @@ class App(FastAPI):
         self.include_router(prompt_caching_requests.router)
 
     def auth(self) -> UserAPIKeyAuth:
-        return UserAPIKeyAuth.model_validate({"api_key": "hash", "user_role": "proxy_admin"})
+        return UserAPIKeyAuth(api_key="hash", user_role=LitellmUserRoles.PROXY_ADMIN)
 
 
 class Answer(TypedDict):
@@ -72,7 +68,7 @@ async def observe(value: Input) -> Answer:
     proxy = Proxy(value)
     transport = httpx.ASGITransport(app=App(), raise_app_exceptions=False)
     headers = {"content-type": "application/json", **value["headers"]}
-    with patch.dict(sys.modules, {"litellm.proxy.proxy_server": proxy}):
+    with proxy_modules(proxy):
         async with httpx.AsyncClient(transport=transport, base_url="http://oracle") as client:
             response = await client.request(
                 value["method"], value["path"], content=value["body"], headers=headers,

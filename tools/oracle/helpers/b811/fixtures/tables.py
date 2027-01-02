@@ -45,7 +45,7 @@ class TeamTable:
         team = self.world.audit_view(team_id)
         if team is None:
             return None
-        return RawTeamRow.model_validate(team.model_dump(mode="json"))
+        return RawTeamRow.model_validate_json(team.model_dump_json())
 
 
 class KeysTable:

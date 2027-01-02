@@ -1,7 +1,8 @@
 import asyncio
 import logging
+from collections.abc import Callable
 from functools import partial
-from typing import Final
+from typing import Final, cast
 
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.litellm_license import LicenseCheck
@@ -16,9 +17,10 @@ from pydantic import JsonValue, TypeAdapter
 
 from user_bulk_create import Input
 
-from .database import Database, NoOrgRoles, Repositories
+from .database import Database, NoOrgRoles, Repositories, TeamRepo
 from .effects import Effects, Metrics, MetricsFactory
 from .state import FrozenDateTime, State, Warnings
+from .tables import UserRepo
 
 JSON: Final = TypeAdapter(JsonValue)
 USERS: Final = TypeAdapter(list[BulkNewUserItem])
@@ -30,18 +32,29 @@ class Unlicensed(LicenseCheck):
         self.airgapped_license_data = None
 
 
+class CreationHooks:
+    UserRepository: Callable[[Database], UserRepo]
+    TeamRepository: Callable[[Database], TeamRepo]
+    UserManagementEventHooks: Effects
+    PrometheusLogger: MetricsFactory
+
+    def bind(self, effects: Effects) -> None:
+        self._set_object_permission = effects.permission
+        self.invalidate_team_member_spend_state = effects.invalidate
+
+
 def install(state: State) -> Effects:
     repositories = Repositories(state)
     effects = Effects(state)
     timezone_utils.datetime = FrozenDateTime  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/timezone_utils.py#L68
-    bulk_user_creation.UserRepository = repositories.user_repository  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L261
-    bulk_user_creation.TeamRepository = repositories.team_repository  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L286
+    hooks = cast(CreationHooks, bulk_user_creation)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L31-L60
+    hooks.UserRepository = repositories.user_repository
+    hooks.TeamRepository = repositories.team_repository
     bulk_user_creation.get_team_access = partial(TeamAccess, NoOrgRoles())  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L291
-    bulk_user_creation._set_object_permission = effects.permission  # noqa: SLF001  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateUsage, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L343
+    CreationHooks.bind(hooks, effects)
     bulk_user_creation.organization_member_add = effects.add_org  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L682
-    bulk_user_creation.UserManagementEventHooks = effects  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L716
-    bulk_user_creation.PrometheusLogger = MetricsFactory(partial(Metrics, state))  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L605
-    bulk_user_creation.invalidate_team_member_spend_state = effects.invalidate  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L621
+    hooks.UserManagementEventHooks = effects
+    hooks.PrometheusLogger = MetricsFactory(partial(Metrics, state))
     return effects
 
 
@@ -77,14 +90,13 @@ def run(fields: Input) -> JsonValue:
         failure = str(error)
     finally:
         logger.removeHandler(warnings)
-    return JSON.validate_python(
-        {
-            "response": response,
-            "failure": failure,
-            "events": state.events,
-            "key_fields": state.keys,
-            "persisted": sorted(state.persisted),
-            "warnings": state.warnings,
-            "peak_keys": state.peak,
-        }
-    )
+    result = {
+        "response": response,
+        "failure": failure,
+        "events": state.events,
+        "key_fields": state.keys,
+        "persisted": sorted(state.persisted),
+        "warnings": state.warnings,
+        "peak_keys": state.peak,
+    }
+    return JSON.validate_python(result)

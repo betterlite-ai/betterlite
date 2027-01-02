@@ -296,4 +296,5 @@ class FakePrismaClient(PrismaClient):
 
 
 def build(seed: dict[str, JsonValue], effects: list[str], failing: Collection[str]) -> PrismaClient:
-    return FakePrismaClient(FakeDatabase(SEED.validate_python(seed), effects, failing))
+    database = FakeDatabase(SEED.validate_python(seed), effects, failing)
+    return FakePrismaClient(database)

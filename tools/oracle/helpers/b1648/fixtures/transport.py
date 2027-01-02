@@ -1,8 +1,12 @@
-from __future__ import annotations
-
-from typing import Final
+from collections.abc import Generator
+from contextlib import contextmanager
+from functools import partial
+from types import SimpleNamespace
+from typing import Final, Protocol, cast
 
 import httpx
+from litellm.proxy.management_endpoints import config_override_endpoints
+from litellm.secret_managers import cyberark_secret_manager as cyberark
 from litellm.types.llms.custom_http import httpxSpecialProvider
 from pydantic import JsonValue
 
@@ -25,17 +29,15 @@ class Transport:
         self.whoami_status = 200
         self.requests: list[Upstream] = []
 
-    def sync_handler(self, *, params: dict[str, JsonValue]) -> SyncHandler:
-        return SyncHandler(SyncClient(self, verify_tls=ssl_verify(params), certificate=None))
+    def sync_handler(self, *, params: dict[str, JsonValue]) -> "SyncHandler":
+        client = SyncClient(self, verify=ssl_verify(params), cert=None)
+        return SyncHandler(client)
 
     def async_handler(
         self, *, llm_provider: httpxSpecialProvider, params: dict[str, JsonValue]
-    ) -> AsyncHandler:
+    ) -> "AsyncHandler":
         del llm_provider
         return AsyncHandler(self, verify_tls=ssl_verify(params))
-
-    def certificate_client(self, *, cert: tuple[str, str], verify: bool) -> SyncClient:
-        return SyncClient(self, verify_tls=verify, certificate=cert)
 
     def answer(
         self,
@@ -79,11 +81,11 @@ def authorization(headers: dict[str, str] | None) -> str | None:
 
 class SyncClient:
     def __init__(
-        self, transport: Transport, *, verify_tls: bool, certificate: tuple[str, str] | None
+        self, transport: Transport, *, verify: bool, cert: tuple[str, str] | None
     ) -> None:
         self.transport = transport
-        self.verify_tls = verify_tls
-        self.certificate = certificate
+        self.verify_tls = verify
+        self.certificate = cert
 
     def post(self, url: str, *, content: str | None = None) -> httpx.Response:
         del content
@@ -112,3 +114,51 @@ class AsyncHandler:
 
 class HashicorpVaultClient:
     pass
+
+
+class SyncFactory(Protocol):
+    def __call__(self, *, params: dict[str, JsonValue]) -> SyncHandler: ...
+
+
+class AsyncFactory(Protocol):
+    def __call__(
+        self, *, llm_provider: httpxSpecialProvider, params: dict[str, JsonValue]
+    ) -> AsyncHandler: ...
+
+
+class Endpoints(Protocol):
+    get_async_httpx_client: AsyncFactory
+
+
+class CyberArk:
+    _get_httpx_client: SyncFactory
+    httpx: SimpleNamespace
+
+    @contextmanager
+    def connect(self, transport: Transport) -> Generator[None]:
+        saved_client, saved_httpx = self._get_httpx_client, self.httpx
+        self._get_httpx_client = transport.sync_handler
+        response: type[httpx.Response] = httpx.Response
+        self.httpx = SimpleNamespace(
+            Client=partial(SyncClient, transport),
+            HTTPStatusError=httpx.HTTPStatusError,
+            Timeout=httpx.Timeout,
+            Response=response,
+        )
+        try:
+            yield
+        finally:
+            self._get_httpx_client, self.httpx = saved_client, saved_httpx
+
+
+@contextmanager
+def clients(transport: Transport) -> Generator[None]:
+    manager = cast(CyberArk, cyberark)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/cyberark_secret_manager.py#L92-L99
+    endpoints = cast(Endpoints, config_override_endpoints)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L916
+    saved = endpoints.get_async_httpx_client
+    with CyberArk.connect(manager, transport):
+        endpoints.get_async_httpx_client = transport.async_handler
+        try:
+            yield
+        finally:
+            endpoints.get_async_httpx_client = saved

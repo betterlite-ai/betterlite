@@ -56,7 +56,8 @@ class MembershipTable:
         if self.row is None:
             return None
         if include is None:
-            return self.row.model_copy(update={"litellm_budget_table": None})
+            update: dict[str, None] = {"litellm_budget_table": None}
+            return self.row.model_copy(update=update)
         return self.row
 
     async def update(

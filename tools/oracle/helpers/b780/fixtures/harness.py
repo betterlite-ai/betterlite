@@ -1,6 +1,6 @@
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import TypeAlias, TypeVar, overload
+from typing import Protocol, TypeAlias, TypeVar, cast, overload
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -102,6 +102,13 @@ def proxy_body(failure: ProxyException) -> JsonValue:
     return {"error": detail}
 
 
+PROXY_ERROR: type[ProxyException] = ProxyException
+
+
+class EndpointClock(Protocol):
+    datetime: FrozenNow | type[datetime]
+
+
 def run_input(input_value: Input, answer: UserAPIKeyAuth) -> Answer:
     log = EventLog()
     row = key_row(input_value["record"])
@@ -126,17 +133,18 @@ def run_input(input_value: Input, answer: UserAPIKeyAuth) -> Answer:
     module.redis_usage_cache = RedisUsage(log)
     saved = install_proxy(module)
     frozen = FrozenNow(datetime.fromisoformat(input_value["now"]))
-    key_management_endpoints.datetime = frozen  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L6107-L6131
+    endpoints = cast(EndpointClock, key_management_endpoints)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L6107-L6131
+    endpoints.datetime = frozen
     try:
         app = App(answer)
         client = TestClient(app, raise_server_exceptions=True)
         path = f"/key/{input_value['key']}/reset_spend"
         try:
             response = client.post(path, json=input_value["body"])
-        except ProxyException as failure:
+        except PROXY_ERROR as failure:
             return {"status": 500, "body": proxy_body(failure), "events": log.events}
         body = JSON.validate_json(response.content)
         return {"status": response.status_code, "body": body, "events": log.events}
     finally:
-        key_management_endpoints.datetime = datetime
+        endpoints.datetime = datetime
         restore_proxy(saved)

@@ -1,10 +1,10 @@
 import copy
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from decimal import Decimal
 from types import ModuleType
 from typing import Final, TypeAlias, TypedDict, TypeVar, overload
-from unittest.mock import patch
 
 import httpx
 from fastapi import FastAPI, Request
@@ -170,11 +170,23 @@ class Answer(TypedDict):
     team_reads: int
 
 
+@contextmanager
+def proxy_modules(*modules: ModuleType) -> Generator[None]:
+    saved = sys.modules.copy()
+    try:
+        for module in modules:
+            sys.modules[module.__name__] = module
+        yield
+    finally:
+        sys.modules.clear()
+        sys.modules.update(saved)
+
+
 async def observe(value: Input) -> Answer:
     proxy = Proxy(value)
     team = TeamModule(value["failed_team"])
     transport = httpx.ASGITransport(app=App(), raise_app_exceptions=False)
-    with patch.dict(sys.modules, {PROXY: proxy, TEAMS: team}):
+    with proxy_modules(proxy, team):
         async with httpx.AsyncClient(transport=transport, base_url="http://oracle") as client:
             body = value["body"]
             response = await client.request(

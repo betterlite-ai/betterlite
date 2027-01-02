@@ -60,7 +60,7 @@ class Users:
         identity = where["user_id"]
         self.state.record(f"detach:{identity}:{','.join(data['teams'])}", "detach", identity)
         row = self.state.persisted[identity]
-        self.state.persisted[identity] = row.model_copy(update={"teams": data["teams"]})
+        self.state.persisted[identity] = row.model_copy(update=data)
 
 
 class UserRepo:

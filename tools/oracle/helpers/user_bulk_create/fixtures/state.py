@@ -5,6 +5,7 @@ from datetime import UTC, datetime, tzinfo
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, JsonValue
+from typing_extensions import override
 
 from user_bulk_create import Input
 
@@ -39,6 +40,7 @@ class Warnings(logging.Handler):
         super().__init__()
         self.state = state
 
+    @override
     def emit(self, record: logging.LogRecord) -> None:
         message = record.getMessage()
         if "could not prepare row" in message:
@@ -54,6 +56,7 @@ class Warnings(logging.Handler):
 
 class FrozenDateTime(datetime):
     @classmethod
+    @override
     def now(cls, tz: tzinfo | None = None) -> Self:
         fixed = cls(2026, 5, 3, 12, tzinfo=UTC)
         return fixed.replace(tzinfo=None) if tz is None else fixed.astimezone(tz)

@@ -1,12 +1,10 @@
 import os
 import sys
 from collections.abc import Awaitable, Callable, Generator
-from contextlib import ExitStack, contextmanager
-from types import ModuleType, SimpleNamespace
+from contextlib import contextmanager
+from types import ModuleType
 from typing import Final, Literal, TypeAlias, TypeVar, overload
-from unittest.mock import patch
 
-import httpx
 import litellm
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -25,27 +23,28 @@ from pydantic import JsonValue
 from typing_extensions import override
 
 from .records import PROXY_MODULE, SALT_KEY, SALT_KEY_ENV, JsonObject, StoredInput
-from .transport import HashicorpVaultClient, Transport
+from .transport import HashicorpVaultClient, Transport, clients
 
 AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
 AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
 _Default = TypeVar("_Default")
 
 
-def encrypt_config(values: dict[str, JsonValue]) -> JsonObject:
+def encrypt_config(environment_variables: JsonObject) -> JsonObject:
     encrypted: JsonObject = {}
-    for key, value in values.items():
+    for key, value in environment_variables.items():
         match value:
             case str() as text:
-                encrypted[key] = encrypt_value_helper(value=text)
+                ciphertext: str = encrypt_value_helper(value=text)
+                encrypted[key] = ciphertext
             case None | bool() | int() | float() | list() | dict() as kept:
                 encrypted[key] = kept
     return encrypted
 
 
-def decrypt_config(values: dict[str, JsonValue]) -> JsonObject:
+def decrypt_config(variables_dict: JsonObject) -> JsonObject:
     decrypted: JsonObject = {}
-    for key, value in values.items():
+    for key, value in variables_dict.items():
         match value:
             case str() as text:
                 decrypted[key] = decrypt_value_helper(
@@ -62,13 +61,8 @@ class ProxyConfig:
         self._last_cyberark_config: JsonValue = None
         self._last_hashicorp_vault_config: JsonValue = None
 
-    def _encrypt_env_variables(
-        self, environment_variables: dict[str, JsonValue]
-    ) -> JsonObject:
-        return encrypt_config(environment_variables)
-
-    def _decrypt_db_variables(self, variables_dict: dict[str, JsonValue]) -> JsonObject:
-        return decrypt_config(variables_dict)
+    _encrypt_env_variables = staticmethod(encrypt_config)
+    _decrypt_db_variables = staticmethod(decrypt_config)
 
     def initialize_secret_manager(
         self, key_management_system: str | None, config_file_path: str | None = None
@@ -77,7 +71,8 @@ class ProxyConfig:
         if key_management_system is None:
             return
         if key_management_system == KeyManagementSystem.CYBERARK.value:
-            cyberark.CyberArkSecretManager()
+            manager: Callable[[], cyberark.CyberArkSecretManager] = cyberark.CyberArkSecretManager
+            manager()
         elif key_management_system == KeyManagementSystem.HASHICORP_VAULT.value:
             litellm.secret_manager_client = HashicorpVaultClient()
         else:
@@ -108,14 +103,13 @@ class Table:
     async def delete(self, *, where: dict[str, str]) -> None:
         del where
         if self.row is None:
-            raise RecordNotFoundError(
-                {
-                    "user_facing_error": {
-                        "error_code": "P2025",
-                        "message": "Record to delete does not exist.",
-                    }
+            error = {
+                "user_facing_error": {
+                    "error_code": "P2025",
+                    "message": "Record to delete does not exist.",
                 }
-            )
+            }
+            raise RecordNotFoundError(error)
         self.row = None
 
 
@@ -129,8 +123,7 @@ class FakePrisma:
         self.db = FakeDb(table)
 
 
-async def create_config_audit_log(**options: JsonValue) -> None:
-    del options
+async def create_config_audit_log(**_options: JsonValue) -> None: ...
 
 
 class ProxyServer(ModuleType):
@@ -207,15 +200,12 @@ async def unhandled(request: Request, exc: Exception) -> JSONResponse:
             "param": unavailable.param,
             "code": unavailable.code,
         }
-        return JSONResponse(
-            status_code=int(unavailable.code), content={"error": error_fields}
-        )
-    return JSONResponse(
-        status_code=500,
-        content={
-            "error": {"message": "Internal server error", "type": "internal_server_error"}
-        },
-    )
+        status = int(unavailable.code)
+    else:
+        status = 500
+        error_fields = {"message": "Internal server error", "type": "internal_server_error"}
+    content = {"error": error_fields}
+    return JSONResponse(status_code=status, content=content)
 
 
 class App(FastAPI):
@@ -253,23 +243,8 @@ def patched(transport: Transport) -> Generator[None]:
     litellm.store_audit_logs = False
     litellm.secret_manager_client = None
     os.environ[SALT_KEY_ENV] = SALT_KEY
-    fake_httpx = SimpleNamespace(
-        Client=transport.certificate_client,
-        HTTPStatusError=httpx.HTTPStatusError,
-        Timeout=httpx.Timeout,
-        Response=httpx.Response,
-    )
     try:
-        with ExitStack() as stack:
-            stack.enter_context(
-                patch.object(cyberark, "_get_httpx_client", transport.sync_handler)
-            )
-            stack.enter_context(patch.object(cyberark, "httpx", fake_httpx))
-            stack.enter_context(
-                patch.object(
-                    config_override_endpoints, "get_async_httpx_client", transport.async_handler
-                )
-            )
+        with clients(transport):
             for name in saved_environment:
                 del os.environ[name]
             yield

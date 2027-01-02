@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Collection, Sequence
-from typing import Final, Literal, NotRequired, TypedDict, Unpack
+from typing import Final, Literal, NotRequired, Protocol, TypedDict, Unpack, cast
 
 from litellm.models.verification_token import LiteLLM_VerificationToken
 from litellm.proxy._types import UserAPIKeyAuth
@@ -96,6 +96,11 @@ class FakeUserHooks:
             raise self.error(AUDIT_REFUSED)
 
 
+class AuditHooks(Protocol):
+    KeyManagementEventHooks: FakeKeyHooks
+    UserManagementEventHooks: FakeUserHooks
+
+
 def install(
     effects: list[str],
     failures: Collection[str],
@@ -105,5 +110,6 @@ def install(
     invalidation = FakeInvalidation(effects, failures, error)
     bulk_user_deletion.delete_cache_key_objects = invalidation.delete_cache_key_objects  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3084
     bulk_user_deletion.evict_and_broadcast = invalidation.evict_and_broadcast  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/auth_cache_invalidation_pubsub.py#L126
-    bulk_user_deletion.KeyManagementEventHooks = FakeKeyHooks(effects, failures, error)  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_deletion.py#L482
-    bulk_user_deletion.UserManagementEventHooks = FakeUserHooks(effects, fail_user, error)  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_deletion.py#L497
+    hooks = cast(AuditHooks, bulk_user_deletion)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_deletion.py#L482-L497
+    hooks.KeyManagementEventHooks = FakeKeyHooks(effects, failures, error)
+    hooks.UserManagementEventHooks = FakeUserHooks(effects, fail_user, error)
