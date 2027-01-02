@@ -111,17 +111,25 @@ fn a_missing_repository_template_is_a_request_error() {
     assert_eq!(prompt_status(&failure), 400);
 }
 
+#[rstest]
+#[case::caller_variable("integer")]
+#[case::schema_attribute("{type: integer}")]
 #[tokio::test]
-async fn registered_validation_returns_bad_request_before_dispatch() {
+async fn registered_validation_returns_bad_request_before_dispatch(#[case] schema: &str) {
     use super::{ANSWER, CONFIG, answering, boot, chat, key, provider_calls, stop};
     let proxy = boot(CONFIG, &[], key("{}"), answering(ANSWER)).await;
     let mut prompt = greeting("Private");
-    prompt.litellm_params.dotprompt_content =
-        Some("---\ninput:\n  schema:\n    name: integer\n---\nSystem: Greet {{name}}".to_owned());
+    prompt.litellm_params.dotprompt_content = Some(format!(
+        "---\ninput:\n  schema:\n    name: {schema}\n---\nSystem: Greet {{{{name}}}}"
+    ));
     register(&proxy.state, &prompt).await;
     let data = r#"{"model":"limited-chat","messages":[{"role":"user","content":"and you?"}],"prompt_id":"greeting","prompt_variables":{"name":"private-value"}}"#;
     let failed = chat(&proxy, data).await;
     assert_eq!(failed.status.as_u16(), 400, "{}", failed.text);
+    let body: JsonMap = serde_json::from_str(&failed.text).unwrap();
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert!(body["error"]["param"].is_null());
+    assert_eq!(body["error"]["code"], "400");
     assert!(!failed.text.contains("private-value"));
     assert!(!failed.text.contains("greeting"));
     assert_eq!(provider_calls(&proxy), 0);

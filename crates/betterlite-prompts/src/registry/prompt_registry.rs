@@ -11,6 +11,7 @@ use http::Extensions;
 use indexmap::IndexMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use tokio::sync::OnceCell;
+use url::Url;
 
 use crate::dotprompt_compilation::global::GlobalPromptDirectory;
 use crate::dotprompt_compilation::init::factory::{DotpromptInitializerError, prompt_initializer};
@@ -159,14 +160,6 @@ fn registration_identity(
         "prompt_integration".to_owned(),
         Attribute::Text(params.prompt_integration.clone()),
     );
-    attributes.insert(
-        "ignore_prompt_manager_model".to_owned(),
-        Attribute::Flag(params.ignore_model),
-    );
-    attributes.insert(
-        "ignore_prompt_manager_optional_params".to_owned(),
-        Attribute::Flag(params.ignore_optional_params),
-    );
     if params.prompt_integration == "dotprompt"
         && let Some(Json::Text(file)) = params.extra.get("prompt_file")
     {
@@ -182,12 +175,22 @@ fn registration_identity(
 }
 
 fn generic_attributes(params: &PromptLiteLLMParams, attributes: &mut IndexMap<String, Attribute>) {
+    attributes.insert(
+        "ignore_prompt_manager_model".to_owned(),
+        Attribute::Flag(params.ignore_model),
+    );
+    attributes.insert(
+        "ignore_prompt_manager_optional_params".to_owned(),
+        Attribute::Flag(params.ignore_optional_params),
+    );
     if let Some(base) = &params.api_base
-        && !base.contains(['@', '?', '#'])
+        && let Ok(endpoint) = Url::parse(base)
     {
+        let origin = endpoint.origin().ascii_serialization();
+        let path = endpoint.path().trim_end_matches('/');
         attributes.insert(
             "api_base".to_owned(),
-            Attribute::Text(base.trim_end_matches('/').to_owned()),
+            Attribute::Text(format!("{origin}{path}")),
         );
     }
     let seconds = if let Some(Json::Number(number)) = params.extra.get("timeout") {

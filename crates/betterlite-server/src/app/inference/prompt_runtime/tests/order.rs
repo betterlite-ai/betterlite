@@ -269,11 +269,15 @@ async fn a_prefix_winner_leaves_the_callback_directory_cold() {
     assert!(auto_detect(&state, "greeting").await.contains("After Lin"));
 }
 
+#[rstest]
+#[case::same_settings(false)]
+#[case::different_compile_flags(true)]
 #[tokio::test]
-async fn duplicate_inline_callbacks_keep_the_first_registration() {
+async fn duplicate_inline_callbacks_keep_the_first_registration(#[case] ignore_model: bool) {
     let state = configured(NO_PROMPTS);
     register(&state, &spec("first", "dotprompt", "Hello", 1)).await;
     let mut second = spec("second", "dotprompt", "Hidden", 1);
+    second.litellm_params.ignore_model = ignore_model;
     second.litellm_params.extra.insert(
         "prompt_data".to_owned(),
         serde_json::from_str(
@@ -335,4 +339,57 @@ async fn failed_prefix_is_initialized_once_per_dispatch(#[case] configured_name:
             .unwrap()
             .contains("Fallback Lin")
     );
+}
+
+#[tokio::test]
+async fn different_prompt_files_keep_separate_callbacks() {
+    let state = configured(NO_PROMPTS);
+    let mut first = spec("first", "dotprompt", "First", 1);
+    first.litellm_params.extra.insert(
+        "prompt_file".to_owned(),
+        Json::Text("first.prompt".to_owned()),
+    );
+    let mut second = spec("second", "dotprompt", "Second", 1);
+    second.litellm_params.extra.insert(
+        "prompt_file".to_owned(),
+        Json::Text("second.prompt".to_owned()),
+    );
+    register(&state, &first).await;
+    register(&state, &second).await;
+    let available = PromptRuntime::for_server(&state)
+        .configured()
+        .await
+        .unwrap();
+    assert_eq!(available.managers.len(), 2);
+}
+
+#[tokio::test]
+async fn generic_admission_uses_public_settings_only() {
+    let state = configured(NO_PROMPTS);
+    let mut remote = spec("first", "generic_prompt_management", "Unused", 1);
+    remote.litellm_params.api_base = Some("https://prompts.example/".to_owned());
+    register(&state, &remote).await;
+    remote.prompt_id = "second".to_owned();
+    remote.litellm_params.api_base = Some("https://prompts.example".to_owned());
+    remote
+        .litellm_params
+        .extra
+        .insert("timeout".to_owned(), serde_json::from_str("30").unwrap());
+    register(&state, &remote).await;
+    let runtime = PromptRuntime::for_server(&state);
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 1);
+    remote.litellm_params.ignore_optional_params = true;
+    register(&state, &remote).await;
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
+    remote.litellm_params.ignore_optional_params = false;
+    remote.litellm_params.api_base = Some("https://other.example".to_owned());
+    register(&state, &remote).await;
+    assert_eq!(runtime.configured().await.unwrap().managers.len(), 2);
+    remote.litellm_params.api_base =
+        Some("https://user:private@prompts.example/?key=private".to_owned());
+    register(&state, &remote).await;
+    let callbacks = state.shared.callbacks.read().unwrap();
+    let identities = callbacks.list_identities(CallbackList::Callbacks);
+    assert_eq!(identities.len(), 1);
+    assert!(!format!("{identities:?}").contains("private"));
 }
