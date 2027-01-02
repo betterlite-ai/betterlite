@@ -55,7 +55,7 @@ pub(crate) struct MessagesCore {
     pub(crate) use_bearer_for_custom_base: bool,
     // the key the session settings name, lent to a call whose payload carries none
     api_key: Option<SecretString>,
-    prompt_caching: Settings,
+    pub(crate) prompt_caching: Settings,
 }
 
 pub(crate) fn cache_settings(

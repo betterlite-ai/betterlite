@@ -1,4 +1,4 @@
-mod globals;
+pub(super) mod globals;
 mod hidden;
 mod tests;
 
@@ -10,7 +10,7 @@ use betterlite_config::sections::prompt_cache_accounting::Settings;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::records::{
-    CallSettings, DROP_PARAMS_KEY, MessagesForwardCall,
+    CallSettings, DROP_PARAMS_KEY, MOCK_RESPONSE_KEY, MessagesForwardCall,
 };
 use betterlite_core::api::messages_native_call::seams::{NativeMessagesCall, NativeMessagesPort};
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
@@ -35,14 +35,29 @@ use crate::messages::session::{MessagesCore, cache_settings};
 const CHAT_UNBUILT: &str = "the chat completions bridge for anthropic messages is not built yet";
 
 pub(crate) struct RouterMessages {
-    core: MessagesCore,
-    settings: Arc<dyn SettingsSource>,
-    environment: Box<dyn Fn() -> BTreeMap<String, String> + Send + Sync>,
+    pub(super) core: MessagesCore,
+    pub(super) settings: Arc<dyn SettingsSource>,
+    pub(super) environment: Box<dyn Fn() -> BTreeMap<String, String> + Send + Sync>,
 }
 
 impl RouterMessages {
-    async fn read_settings(&self) -> Result<(CallSettings, Settings), SettingsError> {
-        let text = self.settings.read().await?;
+    async fn read_settings(
+        &self,
+        input: &MessagesDispatchInput,
+    ) -> Result<(CallSettings, Settings), SettingsError> {
+        let text = match self.settings.read().await {
+            Ok(raw) => raw,
+            Err(error) => {
+                // A native mock returns before provider selection and can run without Python.
+                let mock = input.forwarded.get(MOCK_RESPONSE_KEY);
+                if matches!(error, SettingsError::NoInterpreter)
+                    && matches!(mock, Some(Json::Text(reply)) if !reply.is_empty())
+                {
+                    return Ok((input.settings, self.core.prompt_caching));
+                }
+                return Err(error);
+            }
+        };
         let mut decoder = Deserializer::from_str(&text);
         let wire: SettingsWire = serde_path_to_error::deserialize(&mut decoder)?;
         decoder.end()?;
@@ -89,7 +104,7 @@ impl MessagesDispatcher for RouterMessages {
         mut input: MessagesDispatchInput,
     ) -> Result<MessagesDispatchResult, MessagesFailure> {
         let (settings, caching) = self
-            .read_settings()
+            .read_settings(&input)
             .await
             .map_err(|error| MessagesFailure::plain(error.to_string()))?;
         input.settings = settings;
@@ -147,21 +162,6 @@ fn router_drop_params(value: &Json) -> Option<bool> {
         }
     }
     normalize_drop_params(Some(value))
-}
-
-#[cfg(not(test))]
-impl From<MessagesCore> for RouterMessages {
-    fn from(core: MessagesCore) -> Self {
-        use betterlite_config::loader::startup::process_environment;
-
-        use self::globals::PackageSettings;
-
-        Self {
-            core,
-            settings: Arc::new(PackageSettings::default()),
-            environment: Box::new(process_environment),
-        }
-    }
 }
 
 struct RouterSource {

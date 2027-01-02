@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::env_integer::timeout::RequestTimeout;
+use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::{Section as _, resource_sdk_settings::Raw};
 use betterlite_core::api::response_synthetic_events::chunks::payload_bytes;
 use betterlite_http::proxy::ProxiedClient;
@@ -23,6 +24,7 @@ use betterlite_sdk::router_video::executor::{VideoEntries, video_executors};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 
 use super::dispatcher::RouterMessages;
+use super::dispatcher::globals::PackageSettings;
 use crate::completion::error::SessionError as CompletionError;
 use crate::completion::setup::runtime_config;
 use crate::messages::error::SessionError;
@@ -44,7 +46,11 @@ pub(super) fn generic_executors(
         *executor = Arc::new(PythonVideo(Arc::clone(executor)));
     }
     Ok(Executors {
-        messages: Arc::new(RouterMessages::from(messages)),
+        messages: Arc::new(RouterMessages {
+            core: messages,
+            settings: Arc::new(PackageSettings::default()),
+            environment: Box::new(process_environment),
+        }),
         additional,
     })
 }

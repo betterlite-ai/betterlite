@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::loader::startup::process_environment;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_http_fixture::reply::reply;
@@ -38,15 +37,12 @@ const TURNS: &str = r#"[{"role":"user","content":"hi"}]"#;
 
 struct TestSettings(Arc<Mutex<String>>);
 
-// Native executor tests dispatch mock requests without an installed Python package.
-impl From<MessagesCore> for RouterMessages {
-    fn from(core: MessagesCore) -> Self {
-        let source = Arc::new(Mutex::new(OFF.to_owned()));
-        Self {
-            core,
-            settings: Arc::new(TestSettings(source)),
-            environment: Box::new(process_environment),
-        }
+struct Detached;
+
+#[async_trait]
+impl SettingsSource for Detached {
+    async fn read(&self) -> Result<String, SettingsError> {
+        Err(SettingsError::NoInterpreter)
     }
 }
 
@@ -118,6 +114,33 @@ async fn executor_dispatch_keeps_mock_metadata_without_python() {
         Some(&Json::Text("primary".to_owned()))
     );
     assert_eq!(answer.source.model().as_deref(), Some(SONNET));
+}
+
+#[rstest]
+#[case::ordinary("{}")]
+#[case::empty(r#"{"mock_response":""}"#)]
+#[case::null(r#"{"mock_response":null}"#)]
+#[case::wrong_type(r#"{"mock_response":true}"#)]
+#[tokio::test]
+async fn non_mock_dispatch_requires_the_interpreter(#[case] forwarded: &str) {
+    let (mut router, _) = dispatcher(OFF);
+    router.settings = Arc::new(Detached);
+    let Err(failure) = router.dispatch(input("openai/gpt-4o", forwarded)).await else {
+        panic!("dispatched a non-mock request without an interpreter")
+    };
+    assert_eq!(failure.class, "Exception");
+    assert!(failure.message.contains("router_settings"));
+}
+
+#[tokio::test]
+async fn mock_dispatch_propagates_invalid_package_settings() {
+    let (router, _) = dispatcher(r#"{"settings":{}}"#);
+    let request = input(SONNET, r#"{"mock_response":"ok"}"#);
+    let Err(failure) = router.dispatch(request).await else {
+        panic!("mock dispatch ignored invalid settings")
+    };
+    assert_eq!(failure.class, "Exception");
+    assert!(failure.message.contains("prompt_caching"));
 }
 
 #[derive(Clone, Copy)]

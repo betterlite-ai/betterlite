@@ -21,6 +21,8 @@ pub(super) struct SettingsWire {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SettingsError {
+    #[error("no Python interpreter available for router_settings")]
+    NoInterpreter,
     #[error("Python could not return router_settings: {diagnostic}")]
     Python {
         diagnostic: String,
@@ -78,7 +80,7 @@ impl PackageSettings {
 impl SettingsSource for PackageSettings {
     async fn read(&self) -> Result<String, SettingsError> {
         self.run(|| {
-            Python::attach(|py| {
+            Python::try_attach(|py| {
                 py.import("betterlite._messages.calls")
                     .and_then(|module| module.call_method0("router_settings"))
                     .and_then(|value| value.extract::<String>())
@@ -87,6 +89,7 @@ impl SettingsSource for PackageSettings {
                         source,
                     })
             })
+            .ok_or(SettingsError::NoInterpreter)?
         })
         .await
     }
