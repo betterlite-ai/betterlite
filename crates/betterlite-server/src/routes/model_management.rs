@@ -4,6 +4,7 @@ mod ports;
 mod state;
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Extension, RawQuery, State};
@@ -28,7 +29,9 @@ use betterlite_server_mcp::agent_endpoints::agent_models::{
 };
 use serde::Serialize;
 
-use self::{error::RouteError, ports::RoutePorts, state::RouteState};
+use self::error::RouteError;
+use self::ports::RoutePorts;
+use self::state::RouteState;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::lens_access::scope::caller_key;
@@ -70,31 +73,26 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 
 // model_deprecations: the window defaults to 30 days and the route adds no visibility or admin check.
 async fn handler_deprecations(
-    State(shared): State<Arc<RouteState>>,
+    State(state): State<Arc<RouteState>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let Some(_caller) = caller else {
         return unauthenticated();
     };
-    let Ok((values, _)) = read_query(raw_query.as_deref(), []) else {
-        return invalid_window();
+    let Ok(window) = warn_within_days(raw_query.as_deref()) else {
+        return validation(INTEGER_MESSAGE);
     };
-    let days = values
-        .get("warn_within_days")
-        .map(|text| text.parse::<i32>());
-    let Ok(window) = days.transpose() else {
-        return invalid_window();
+    let ports = RoutePorts {
+        state: state.as_ref(),
+        router: state.routers.get(),
     };
-    let state = shared.as_ref();
-    let router = state.routers.get();
-    let ports = RoutePorts { state, router };
     Json(deprecations(&ports, window)).into_response()
 }
 
 // model_group_info: the caller's listed groups, filtered and shaped by _get_model_group_info.
 async fn handler_group_info(
-    State(shared): State<Arc<RouteState>>,
+    State(state): State<Arc<RouteState>>,
     caller: Option<Extension<AuthContext>>,
     agent_sources: Option<Extension<AgentModelRows>>,
     RawQuery(raw_query): RawQuery,
@@ -102,48 +100,43 @@ async fn handler_group_info(
     let Some(extension) = caller else {
         return unauthenticated();
     };
-    let model_group = match read_query(raw_query.as_deref(), []) {
-        Ok((mut values, _)) => values.remove("model_group"),
-        Err(_error) => return invalid_window(),
+    let Ok(values) = query_values(raw_query.as_deref()) else {
+        return validation(INTEGER_MESSAGE);
     };
     let auth = match caller_key(&extension.principal) {
         Ok(auth) => auth,
         Err(error) => return RouteError::Caller(error).into_response(),
     };
     // LiteLLM answers the empty list when llm_model_list or llm_router is empty, and a database sync makes the list the router's.
-    let state = shared.as_ref();
-    let router = state.routers.get();
-    if router
-        .as_ref()
-        .is_none_or(|live| live.catalog_snapshot().models.is_empty())
-    {
-        return Json(DataBody { data: Vec::new() }).into_response();
+    let Some(router) = state.routers.get() else {
+        return empty_groups();
+    };
+    if router.catalog_snapshot().models.is_empty() {
+        return empty_groups();
     }
-    let ports = RoutePorts { state, router };
+    let ports = RoutePorts {
+        state: state.as_ref(),
+        router: Some(router),
+    };
     let request = GroupInfoRequest {
-        model_group: model_group.as_deref(),
+        model_group: values.get("model_group").map(String::as_str),
         user_model: state.user_model.as_deref(),
         infer_model_from_keys: state.infer_model_from_keys,
     };
-    let agent_rows = agent_groups(agent_sources, &auth).await;
+    // LiteLLM appends append_agents_to_model_group's rows after the model_group filter and before the callback filter.
+    let agent_rows: Vec<ModelGroupInfoProxy> = match agent_sources {
+        Some(Extension(agents)) => {
+            let access = agents.access.as_ref();
+            let registry = agents.registry.as_ref();
+            let rows = model_rows(access, registry, &auth, "model_group/info", group_for).await;
+            rows.into_iter().map(group_row).collect()
+        }
+        None => Vec::new(),
+    };
     match group_info_rows(Some(&ports), &auth, &request, &agent_rows).await {
         Ok(rows) => Json(DataBody { data: rows }).into_response(),
         Err(error) => RouteError::Dependency(error).into_response(),
     }
-}
-
-// Agent rows join after the model group filter and before the callback filter.
-async fn agent_groups(
-    sources: Option<Extension<AgentModelRows>>,
-    auth: &UserAPIKeyAuth,
-) -> Vec<ModelGroupInfoProxy> {
-    let Some(Extension(agents)) = sources else {
-        return Vec::new();
-    };
-    let access = agents.access.as_ref();
-    let registry = agents.registry.as_ref();
-    let rows = model_rows(access, registry, auth, "model_group/info", group_for).await;
-    rows.into_iter().map(group_row).collect()
 }
 
 #[derive(Serialize)]
@@ -151,11 +144,45 @@ struct DataBody {
     data: Vec<ModelGroupInfoProxy>,
 }
 
-fn invalid_window() -> Response {
-    let msg = "Input should be a valid integer, unable to parse string as an integer";
-    let loc = vec!["query".to_owned(), "warn_within_days".to_owned()];
-    let kind = "int_parsing";
-    let detail = vec![ValidationIssue { kind, loc, msg }];
-    let body = DetailBody { detail };
+fn empty_groups() -> Response {
+    Json(DataBody {
+        data: Vec::<ModelGroupInfoProxy>::new(),
+    })
+    .into_response()
+}
+
+// The query values this route's typed parameters could not accept; the handler answers them as FastAPI's int_parsing 422.
+struct InvalidQuery;
+
+// read_query keeps Starlette's last-value-wins rule and decodes the pair's bytes as form data.
+fn query_values(raw: Option<&str>) -> Result<BTreeMap<String, String>, InvalidQuery> {
+    read_query::<0>(raw, [])
+        .map(|(values, _flags)| values)
+        .map_err(|_error| InvalidQuery)
+}
+
+// FastAPI validates warn_within_days: int before the handler; an unparsable value is a 422, and a negative one is allowed.
+fn warn_within_days(raw: Option<&str>) -> Result<Option<i32>, InvalidQuery> {
+    let values = query_values(raw)?;
+    let Some(text) = values.get("warn_within_days") else {
+        return Ok(None);
+    };
+    let Ok(number) = text.parse::<i32>() else {
+        return Err(InvalidQuery);
+    };
+    Ok(Some(number))
+}
+
+const INTEGER_MESSAGE: &str =
+    "Input should be a valid integer, unable to parse string as an integer";
+
+fn validation(message: &'static str) -> Response {
+    let body = DetailBody {
+        detail: vec![ValidationIssue {
+            kind: "int_parsing",
+            loc: vec!["query".to_owned(), "warn_within_days".to_owned()],
+            msg: message,
+        }],
+    };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }

@@ -1,14 +1,26 @@
 pub(crate) mod preview;
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use rand::Rng;
+use std::sync::{Arc, PoisonError};
+
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::cache_cost_routing::{Config, Raw};
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::datadog_llm_obs::values::mapping_field;
+use betterlite_models::decisions::Json;
+use betterlite_router::automatic_router_pipeline::HookCall;
 use betterlite_router::automatic_router_pipeline::complexity::{
     ComplexityCall, ComplexityPorts, ResolveItem, decide, placement,
 };
-use betterlite_router::cache_cost_routing::{CacheAwareChoice, CachedModelChooser, ChooseCached};
+use betterlite_router::cache_cost_routing::{
+    CacheAwareChoice, CachedModelChooser, ChooseCached, PreRoutingResponse,
+};
 use betterlite_router::complexity_pipeline::turn::{PendingCompaction, Semantic};
 use betterlite_router::complexity_pipeline::{Observations, PipelineError};
+use betterlite_router::complexity_placement::TierPlacement;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
@@ -17,17 +29,17 @@ use betterlite_router::complexity_sessions::ports::SessionRequest;
 use betterlite_router::context_placement::ContextPlacement;
 use betterlite_router::context_placement::facts::CatalogModelInfo;
 use betterlite_router::context_placement::request::OutOfBand;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::strategy_registration::complexity::ComplexityStrategy;
 use betterlite_router_ports::completion_ports::routing::eligibility::verdict;
 use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
 use futures_util::FutureExt as _;
-use std::{collections::BTreeMap, sync::PoisonError};
 
 use super::cache_host::{CacheRoutingSources, CallContext, ProxyCacheHost};
 use super::messages::ClassificationError;
 use super::{
-    Arc, Attempt, ComplexityStrategy, DeploymentSpec, ErrorClass, HookCall, Json, JsonMap,
-    PreRoutingResponse, Rng, ServerHook, Surface, UserAPIKeyAuth, async_trait, caller_request,
-    failure, internal, messages, resources, transcode, trusted,
+    Attempt, ServerHook, Surface, caller_request, failure, internal, messages, resources, trusted,
 };
 use crate::routing::cache_alternatives::CacheAlternatives;
 use crate::routing::cache_alternatives::config::CacheRoutingConfig;
@@ -64,8 +76,6 @@ pub(super) async fn route(
     let service = attempt.service;
     let shared = &service.state.shared;
     let catalog = &shared.model_cost.load().catalog;
-    let missing = || internal("affinity cache unavailable");
-    let claims = attempt.live.claims.as_ref().ok_or_else(missing)?;
     let context = ContextPlacement {
         config: &strategy.context_window,
         deployments: &attempt.snapshot.catalog,
@@ -74,34 +84,53 @@ pub(super) async fn route(
             counter: Arc::clone(&service.state.chat_calls().map_err(internal)?.counter),
         },
     };
-    let mut tier = placement(strategy, &context, claims);
-    let dry = attempt.preview;
-    if dry.is_some_and(|draft| {
-        draft.default_model.is_none() && !draft.config.contains_key("default_model")
-    }) {
-        tier.default_model = None;
-    }
+    let tier = call_placement(attempt, strategy, &context)?;
     let config = cache_settings(attempt, marker)?;
     let sources = cache_sources(attempt, strategy, config).await;
-    let host = |src| alternatives(service, strategy, src);
-    let chooser = sources.as_ref().map(host);
+    let chooser = sources
+        .as_ref()
+        .map(|source| alternatives(service, strategy, source));
     let cache = chooser
         .as_ref()
-        .map(|source| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, source));
+        .map(|host| CacheCostRoutingService::new(&config, &tier.tiers.labels, &tier, host));
     let routing = cache.as_ref().map(CacheCostRoutingService::routing);
     let derived = resources::registered(attempt, strategy)?;
-    let index = derived.keywords.as_ref();
     let price = derived.baseline(attempt, strategy);
     let ports = ComplexityPorts {
         placement: &tier,
         vision: &CatalogVision { catalog },
         eligibility: service,
         pins: shared.cache.as_ref(),
-        semantic: index.map(|item| -> &dyn Semantic { item }),
+        semantic: derived
+            .keywords
+            .as_ref()
+            .map(|index| -> &dyn Semantic { index }),
         cache_cost: routing.as_ref(),
-        savings_baseline: if dry.is_some() { None } else { price.await },
+        savings_baseline: if attempt.preview.is_some() {
+            None
+        } else {
+            price.await
+        },
     };
     attempt.classify(call, strategy, &ports).await
+}
+
+fn call_placement<'call>(
+    attempt: &'call Attempt<'_>,
+    strategy: &'call ComplexityStrategy,
+    context: &'call ContextPlacement<'call>,
+) -> Result<TierPlacement<'call>, ErrorClass> {
+    let Some(claims) = &attempt.live.claims else {
+        return Err(internal("affinity cache unavailable"));
+    };
+    let mut tier = placement(strategy, context, claims);
+    if let Some(draft) = attempt.preview
+        && draft.default_model.is_none()
+        && !draft.config.contains_key("default_model")
+    {
+        tier.default_model = None;
+    }
+    Ok(tier)
 }
 
 struct TrustedChooser<'call> {
@@ -147,8 +176,11 @@ async fn cache_sources(
     config: Config,
 ) -> Option<CacheRoutingSources> {
     let session = &strategy.sessions;
-    let pinned = session.plugins_configured.0 || session.uses_tier_pin();
-    if !config.enabled || strategy.adaptive.is_some() || pinned {
+    if !config.enabled
+        || strategy.adaptive.is_some()
+        || session.plugins_configured.0
+        || session.uses_tier_pin()
+    {
         return None;
     }
     let service = attempt.service;
@@ -170,17 +202,24 @@ fn cache_settings(
     let Some(row) = marker else {
         return Ok(Config::default());
     };
-    let document = BTreeMap::from([("model_list", [row.to_json()])]);
+    let document = JsonMap::from([(
+        "model_list".to_owned(),
+        Json::List(vec![Json::Object(row.to_json())]),
+    )]);
     let raw: Raw = transcode(&document).map_err(internal)?;
-    let env = &attempt.service.state.shared.environment;
-    let mut settings = raw.convert(env).map_err(internal)?;
-    Ok(settings.deployments.pop().flatten().unwrap_or_default())
+    let settings = raw
+        .convert(&attempt.service.state.shared.environment)
+        .map_err(internal)?;
+    let configured = settings.deployments.into_iter().next().flatten();
+    Ok(configured.unwrap_or_default())
 }
 
 impl<'call> Attempt<'call> {
     fn take_random(&self) -> Result<&'call mut (dyn Rng + Send), ErrorClass> {
-        let mut slot = self.random.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.take()
+        self.random
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
             .ok_or_else(|| internal("placement draw already taken"))
     }
 
