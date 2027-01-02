@@ -102,6 +102,10 @@ pub trait DeploymentRouter: Send + Sync {
 
     fn upsert_deployment(&self, deployment: JsonObject) -> bool;
 
+    async fn upsert_row(&self, deployment: JsonObject) -> bool {
+        self.upsert_deployment(deployment)
+    }
+
     fn delete_deployment(&self, id: &str);
 
     fn with_settings_target(

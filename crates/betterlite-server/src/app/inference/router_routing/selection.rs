@@ -35,7 +35,7 @@ const ACOMPLETION: &str = "acompletion";
 const GENERIC_FUNCTION: &str = "_ageneric_api_call_with_fallbacks";
 
 #[derive(Debug, Error)]
-pub(crate) enum SelectionError {
+pub enum SelectionError {
     #[error(transparent)]
     Route(Box<MessagesCallError>),
     #[error(transparent)]
@@ -47,18 +47,18 @@ pub(crate) enum SelectionError {
 }
 
 // a route that dials its own provider: the route_request branch it takes, then the router's pick
-pub(crate) struct DialCall<'call> {
-    pub(crate) route_type: &'static str,
-    pub(crate) model: &'call str,
-    pub(crate) data: &'call Object,
-    pub(crate) caller: Option<&'call UserAPIKeyAuth>,
+pub struct DialCall<'call> {
+    pub route_type: &'static str,
+    pub model: &'call str,
+    pub data: &'call Object,
+    pub caller: Option<&'call UserAPIKeyAuth>,
 }
 
 // the pick, with the request as the router's filters left it and the row's credentials loaded
-pub(crate) struct Served {
-    pub(crate) row: Deployment,
-    pub(crate) deployment: ChatDeployment,
-    pub(crate) request: RequestMap,
+pub struct Served {
+    pub row: Deployment,
+    pub deployment: ChatDeployment,
+    pub request: RequestMap,
 }
 
 // _responses_ws_failure_frame's status and text: an unknown model keeps its HTTPException text, a fully blocked one its 403
@@ -101,7 +101,7 @@ pub(crate) async fn routed_row(
 }
 
 // route_request's steps and plan, then _ageneric_api_call_with_fallbacks' pick with the edits its filters make to the kwargs, and _update_kwargs_with_deployment: the row's tools first, then the router's default params
-pub(crate) async fn served(
+pub async fn served(
     state: &Arc<ServerState>,
     calls: &RouterCalls,
     call: DialCall<'_>,

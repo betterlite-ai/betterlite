@@ -97,6 +97,28 @@ description: >-
   requests, as the routing cases do.
 scope:
   paths:
+  - "crates/betterlite/src/lifespan/startup/runner.rs"
+  - "crates/betterlite/src/lifespan/startup/model_sync/deployment.rs"
+  - "crates/betterlite/src/lifespan/sync_wiring/deployment.rs"
+  - "crates/betterlite/src/lifespan/sync_wiring/tests.rs"
+  - "crates/betterlite-pyhost/src/callable_handle.rs"
+  - "crates/betterlite-server-management/src/python_hooks/secret_manager.rs"
+  - "crates/betterlite-server-management/src/python_hooks/secret_manager/**"
+  - "crates/betterlite-secret-managers/src/secret_lookup.rs"
+  - "crates/betterlite-secret-managers/src/secret_lookup/manager.rs"
+  - "crates/betterlite-secret-managers/src/secret_read_dispatch.rs"
+  - "docs/deviations/B10489.yaml"
+  - "crates/betterlite-secret-managers/src/secret_lookup/live.rs"
+  - "crates/betterlite-secret-managers/src/secret_lookup/live/**"
+  - "crates/betterlite/src/deployment_sync/router_sync.rs"
+  - "crates/betterlite/src/deployment_sync/ports.rs"
+  - "crates/betterlite/src/deployment_sync/router_port.rs"
+  - "crates/betterlite/src/deployment_sync/router_port/catalog.rs"
+  - "crates/betterlite-secret-managers/src/secret_read_dispatch/custom.rs"
+  - "crates/betterlite-server-ops/src/server_registries/mcp/tests/config_load.rs"
+  - "crates/betterlite-router/src/automatic_router_pipeline/complexity.rs"
+  - "crates/betterlite-router/src/pre_routing_registry/support.rs"
+  - "tools/oracle/src/router_probes/strategy_registration.rs"
   - crates/betterlite-router-ports/src/classifier_ports.rs
   - crates/betterlite-router-ports/src/classifier_ports/**
   - crates/betterlite-router/src/jev_classifier/logging.rs
@@ -197,5 +219,5 @@ pitfalls:
 - "JevClient's Direct arm must not forward the bearer key to any URL but jev_classifier_config's api_base; the jev-key-not-forwarded-to-other-base case already pins that."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0

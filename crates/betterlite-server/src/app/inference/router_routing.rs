@@ -6,7 +6,7 @@ pub mod failure;
 pub(crate) mod images;
 pub(crate) mod realtime;
 pub(crate) mod responses;
-pub(crate) mod selection;
+pub mod selection;
 pub(crate) mod single;
 mod target;
 mod tests;
@@ -209,7 +209,9 @@ impl MessagesRouting for RouterRouting {
                 deferred: Arc::default(),
             }),
             caller: match (&self.agents, self.route_type) {
-                (Some(agents), GENERATE | EDIT) => agents.key.clone().map(Arc::new),
+                (Some(agents), GENERATE | EDIT | "_arealtime" | "_aresponses_websocket") => {
+                    agents.key.clone().map(Arc::new)
+                }
                 _ => None,
             },
         };

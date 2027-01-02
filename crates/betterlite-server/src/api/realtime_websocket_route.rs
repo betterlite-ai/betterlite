@@ -1,9 +1,10 @@
-mod provider;
+pub(crate) mod attempt;
+pub(crate) mod provider;
 mod resources;
 mod session;
 mod settings;
 mod socket;
-mod tests;
+pub(crate) mod tests;
 
 use self::provider::{Provider, RelayError};
 use self::resources::Resources;
@@ -56,14 +57,14 @@ struct Routes {
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     templates: Templates,
     bodies: RealtimeRequestBodyCache,
-    provider: Result<Provider, RelayError>,
+    provider: Result<Arc<Provider>, RelayError>,
 }
 
 pub(crate) fn mount(
     server: Arc<ServerState>,
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
 ) -> Router {
-    let provider = Provider::build(&server);
+    let provider = Provider::build(&server).map(Arc::new);
     let routes = Routes {
         server,
         pre_call,

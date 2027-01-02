@@ -226,7 +226,8 @@ impl Booting<'_, '_> {
                 .await?;
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
-        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await;
+        let model_sync =
+            deployment::complete(self, assembled, built, &redis.leases, &first.tasks).await;
         let jobs = Jobs {
             first,
             assembled,

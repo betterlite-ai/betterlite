@@ -13,6 +13,7 @@ pub mod encoder;
 pub mod error;
 pub(crate) mod executors;
 pub(crate) mod image_executors;
+pub mod jev_log;
 mod ocr_executor;
 mod ports;
 pub(crate) mod realtime_executors;
@@ -25,7 +26,7 @@ mod tests;
 pub(crate) mod text_executors;
 pub(crate) mod upload_handoff;
 mod vector;
-
+pub(crate) mod websocket_executors;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector::VectorAdapter};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
@@ -56,10 +57,11 @@ use self::audio_executors::{AudioExecutor, clients::for_single_calls};
 use self::decisions::{ServerDecisions, executors::decisions_executors, server_decisions};
 use self::image_executors::ImageExecutor;
 use self::ports::{CallPorts, call_ports};
+use self::responses_executors::responses_executors;
 use self::upload_handoff::executors::{Uploads, upload_calls};
+use self::websocket_executors::{WebsocketHandoffs, session_calls};
 use self::{batch_calls::batch_calls, containers::container_sdk};
 use self::{error::RouterCallsError, executors::passthrough};
-use self::{realtime_executors::realtime_executors, responses_executors::responses_executors};
 use self::{responses_read_executors::responses_read_executors, text_executors::text_executors};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
@@ -79,7 +81,6 @@ use crate::app::inference::vector_files::executors::{FileRouting, vector_file_ex
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::shared_ports::cache::embedding::{CacheEmbedding, direct::DirectEmbedding};
 use crate::state::ServerState;
-
 type Executor = Arc<dyn GenericCallExecutor>;
 pub(crate) type CallExecutors = Vec<(String, Executor)>;
 type Deployments = Arc<dyn GenericDeployments>;
@@ -99,6 +100,7 @@ pub struct RouterCalls {
     pub(crate) genai: Arc<GoogleSdkCall>,
     pub(crate) interactions: SharedCalls,
     pub(crate) images: Arc<ImageExecutor>,
+    pub(crate) websockets: Arc<WebsocketHandoffs>,
     pub(crate) uploads: Arc<Uploads>,
     pub(crate) generic: Arc<RouterGeneric>,
     pub(crate) deployments: Deployments,
@@ -168,7 +170,7 @@ fn assemble(
     let (audio, images, uploads) =
         upload_calls(state, seam, &attempts, Arc::clone(&picker), &mut unwrapped)?;
     let mut listed = attempt_executors(unwrapped, executors, &attempts);
-    listed.extend(realtime_executors(state, &attempts));
+    let websockets = session_calls(state, &mut ports, &attempts, &picker, &mut listed);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = bind_generic(&assembled, &ports, listed.clone())?;
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
@@ -186,6 +188,7 @@ fn assemble(
         genai,
         interactions,
         images,
+        websockets,
         uploads,
         generic,
         deployments,

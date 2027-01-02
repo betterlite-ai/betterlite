@@ -836,6 +836,10 @@ fn the_log_record_attaches_the_parent_attribution() {
     assert_eq!(record.url_route, "https://typesafe.test/v1/systemone");
     assert_eq!(record.custom_llm_provider, "typesafe");
     assert_eq!(record.response_model.as_deref(), Some("jev-latest"));
+    assert_eq!(
+        record.response_body.keys().collect::<Vec<_>>(),
+        ["answers", "usage", "model"]
+    );
     assert_eq!(record.status, 200);
     assert_eq!(record.started_at, started_at);
     assert_eq!(record.finished_at, finished_at);

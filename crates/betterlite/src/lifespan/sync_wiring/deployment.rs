@@ -15,6 +15,7 @@ use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::task::TaskTracker;
 
 use super::overlay::OverlayBuild;
 use super::values::SyncValues;
@@ -49,6 +50,7 @@ pub struct DeploymentInputs<'inputs> {
     pub object_sync: &'inputs Arc<DbObjectSync>,
     pub router: &'inputs Arc<RouterHandle>,
     pub strategies: &'inputs StrategiesSlot,
+    pub tasks: &'inputs TaskTracker,
     pub lookups: &'inputs SelfHostedLookups,
     pub callbacks: &'inputs Arc<RwLock<CallbackRegistry>>,
     pub credentials: &'inputs Arc<CredentialRegistry>,
@@ -64,7 +66,7 @@ pub struct DeploymentInputs<'inputs> {
 // add_deployment's reads and writes: the overlay state and the port are the ones build_overlay made
 #[must_use]
 pub fn sync_ports(inputs: &DeploymentInputs<'_>) -> DeploymentSyncPorts {
-    let router = HandleRouter::new(
+    let mut router = HandleRouter::new(
         RouterSlots {
             handle: inputs.router,
             strategies: inputs.strategies,
@@ -74,6 +76,7 @@ pub fn sync_ports(inputs: &DeploymentInputs<'_>) -> DeploymentSyncPorts {
         inputs.jobs.timezones.clone(),
         inputs.lookups.clone(),
     );
+    router.tasks = Some(inputs.tasks.clone());
     let objects = DatabaseNonLlmObjects {
         sync: Arc::clone(inputs.object_sync),
         database: inputs.object_sync.database.as_ref().map(Arc::clone),

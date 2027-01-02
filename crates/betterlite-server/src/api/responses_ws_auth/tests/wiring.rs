@@ -24,7 +24,6 @@ use betterlite_logging::passthrough_stream_logging::object::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::responses_shapes::websocket::PresidioGuardrailCallback as _;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
 use chrono::DateTime;
@@ -45,10 +44,9 @@ use super::super::{
     admission::synthetic,
     live::{Handshake, ModelSource, gateway, retain_headers},
     managed::{Selected, TurnLogging, Turns},
-    relay::NoGuard,
     transport::{request_defaults, target_url},
 };
-use super::{Event as Frame, FLAT, Mode, network, trace};
+use super::{Event as Frame, FLAT, Mode, Trace, network, trace};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -190,7 +188,8 @@ async fn session_error(state: &Arc<ServerState>, model: &str) -> Object {
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let request = Request::get(PATH).body(()).unwrap();
     let parts = request.into_parts().0;
-    Box::pin(live.session(socket.as_ref(), parts, key, Some(model.to_owned()))).await;
+    let shared = Arc::<Trace>::clone(&socket);
+    Box::pin(live.session(shared, parts, key, Some(model.to_owned()))).await;
     let text = socket.observed().into_iter().find_map(|event| {
         if let Frame::Text(sent) = event {
             Some(sent)
@@ -228,15 +227,15 @@ async fn blocked_and_unknown_models_fail_the_session() {
 fn native_defaults() {
     let metadata: JsonObject =
         serde_json::from_str(r#"{"metadata":{"identity":"private"}}"#).unwrap();
-    assert!(request_defaults(&metadata).unwrap().is_none());
+    assert!(request_defaults(&metadata, false).unwrap().is_none());
     let params: JsonObject = serde_json::from_str(r#"{"instructions":"speak"}"#).unwrap();
-    let defaults = request_defaults(&params).unwrap().unwrap();
+    let defaults = request_defaults(&params, false).unwrap().unwrap();
     assert_eq!(
         defaults.fill_missing,
         BTreeMap::from([("instructions".to_owned(), Json::Text("speak".to_owned()))])
     );
     let extra: JsonObject = serde_json::from_str(r#"{"extra_body":{"color":"red"}}"#).unwrap();
-    let overrides = request_defaults(&extra).unwrap().unwrap();
+    let overrides = request_defaults(&extra, false).unwrap().unwrap();
     assert_eq!(
         overrides.overrides.get("color"),
         Some(&Json::Text("red".to_owned()))
@@ -268,19 +267,6 @@ async fn native_urls() {
     assert_eq!(
         target_url(&configured, "test", "openai").unwrap().query(),
         Some("foo=bar&model=test")
-    );
-}
-
-#[tokio::test]
-async fn native_no_guard() {
-    let data = BTreeMap::new();
-    assert!(NoGuard.presidio_settings(&data).is_none());
-    assert_eq!(
-        NoGuard
-            .check_pii("verbatim", false, None, &data)
-            .await
-            .unwrap(),
-        "verbatim"
     );
 }
 
@@ -332,7 +318,7 @@ async fn check_events(payload: &'static str) {
 }
 
 #[derive(Clone, Default)]
-struct Records(Arc<Mutex<Vec<String>>>);
+pub(super) struct Records(pub(super) Arc<Mutex<Vec<String>>>);
 impl<S> Layer<S> for Records
 where
     S: Subscriber,
@@ -386,7 +372,7 @@ impl ProxyHooks for Records {
 
 #[tokio::test]
 async fn live_failure() {
-    let state = state_for(&empty_config());
+    let state = network::server("http://127.0.0.1:1");
     let record = Records::default();
     let _guard = subscriber::set_default(Registry::default().with(record.clone()));
     install_hooks_service(&state.shared.proxy_logging, Arc::new(record.clone()));
@@ -395,7 +381,7 @@ async fn live_failure() {
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let request = Request::get(PATH).body(()).unwrap();
     Box::pin(live.session(
-        socket.as_ref(),
+        socket,
         request.into_parts().0,
         key,
         Some("unlisted".to_owned()),
