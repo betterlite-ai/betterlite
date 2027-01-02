@@ -1,4 +1,31 @@
 pub(super) type Case = (&'static str, &'static str);
+pub(super) const INDEPENDENT_SECTIONS: Case = (
+    r#"{
+        "reminder_markers":[{"open":"x","close":"x"},{"open":"Y","close":" y "}],
+        "session_affinity_ttl_seconds":0,
+        "context_compaction":{"max_tokens":511,"trigger_ratio":1},
+        "classifier_type":"jev",
+        "jev_classifier_config":{"deployment_name":"d","api_key":"fixture"},
+        "custom_dimensions":[{"name":"test","weight":0,"keywords":["k"]}],
+        "classification_examples":" ",
+        "classification_prompt":"",
+        "fallback_tier":" "
+    }"#,
+    r#"[
+        {"type":"value_error","loc":["body","complexity_router_config","fallback_tier"],"msg":"Invalid classifier settings"},
+        {"type":"value_error","loc":["body","complexity_router_config","classification_prompt"],"msg":"Invalid classifier settings"},
+        {"type":"value_error","loc":["body","complexity_router_config","classification_examples"],"msg":"Invalid classifier settings"},
+        {"type":"greater_than","loc":["body","complexity_router_config","custom_dimensions",0,"weight"],"msg":"Input should be greater than 0"},
+        {"type":"value_error","loc":["body","complexity_router_config","jev_classifier_config"],"msg":"Invalid classifier settings"},
+        {"type":"less_than","loc":["body","complexity_router_config","context_compaction","ContextCompactionConfig","trigger_ratio"],"msg":"Input should be less than 1"},
+        {"type":"greater_than_equal","loc":["body","complexity_router_config","context_compaction","ContextCompactionConfig","max_tokens"],"msg":"Input is below the allowed minimum"},
+        {"type":"literal_error","loc":["body","complexity_router_config","context_compaction","literal[False]"],"msg":"Input is not an allowed value"},
+        {"type":"greater_than","loc":["body","complexity_router_config","session_affinity_ttl_seconds"],"msg":"Input should be greater than 0"},
+        {"type":"value_error","loc":["body","complexity_router_config","reminder_markers",0],"msg":"Invalid classifier settings"},
+        {"type":"value_error","loc":["body","complexity_router_config","reminder_markers",1],"msg":"Invalid classifier settings"},
+        {"type":"too_short","loc":["body","complexity_router_config","reminder_markers"],"msg":"List should have at least 1 item after validation, not 0"}
+    ]"#,
+);
 pub(super) const TTL: Case = (
     r#"{"session_affinity_ttl_seconds":0}"#,
     r#"[{"type":"greater_than","loc":["body","complexity_router_config","session_affinity_ttl_seconds"],"msg":"Input should be greater than 0"}]"#,

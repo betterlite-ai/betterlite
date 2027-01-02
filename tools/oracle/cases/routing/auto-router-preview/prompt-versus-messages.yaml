@@ -446,5 +446,40 @@ probes:
     operation:
       auto_router_preview:
         body: '{"prompt":"q","complexity_router_config":{"classifier_type":"llm","classifier_llm_config":{"model":"judge"},"enable_non_reasoning_tier":true,"tiers":{"NON_REASONING":"fast"},"tier_model_configs":{"NON_REASONING":[{"model_name":"fast","litellm_params":{"temperature":0.2}}]}},"saved_model_id":"saved-id"}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classification_prompt":" ","classification_examples":" "}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","saved_model_id":"saved-id","complexity_router_config":{"session_affinity_ttl_seconds":0,"fallback_tier":" "}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"reminder_markers":[{"open":"x","close":"x"},{"open":"Y","close":" y "}]}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"context_compaction":{"trigger_ratio":1,"max_tokens":511}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"custom_dimensions":[{"name":"test","weight":0,"keywords":["k"]}]}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"classifier_type":"jev","jev_classifier_config":{"deployment_name":"judge","api_key":"fixture"}}}'
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: '{"prompt":"q","complexity_router_config":{"custom_dimensions":[{"name":"test","weight":1,"keywords":["k"]}],"context_compaction":{"trigger_ratio":0.99,"max_tokens":512},"reminder_markers":[{"open":"<hint>","close":"</hint>"}]}}'
 compare:
   ignore: []
