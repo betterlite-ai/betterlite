@@ -87,7 +87,6 @@ impl GatewayHosts {
                 cache: GatewayCache {
                     startup: self.startup,
                     overrides: Arc::clone(&self.overrides),
-                    environment: self.environment.clone(),
                     cost,
                 },
                 anthropic,

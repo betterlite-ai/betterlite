@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod copilot;
 pub mod failure;
 pub mod host;

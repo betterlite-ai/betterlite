@@ -5,7 +5,7 @@ use self::logging::{Attempt, ChatLog, HandlerState, TimedChat};
 use super::chat::{ChatCallContext, GatewayChatCompletion};
 use super::chunk_source::GatewayChunkSource;
 use super::context::Editor;
-use super::host::{self, GatewayHost};
+use super::host::GatewayHost;
 use super::policies::{
     GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata, GatewayParameters,
 };
@@ -128,8 +128,8 @@ async fn dispatch_chat(
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let mut keys = ModelCostKeys::default();
-    let resolution = host::resolution(&host.anthropic);
-    let mut environment = host::capabilities(&host.anthropic, &mut keys, &resolution);
+    let resolution = host.anthropic.resolution();
+    let mut environment = host.anthropic.capabilities(&mut keys, &resolution);
     let outcome = messages_handler(
         message_call,
         deps,
@@ -232,7 +232,7 @@ fn policies<'seams>(
     let summary = AutoSummary {
         global: parts.settings.behavior.reasoning_auto_summary,
         environment: host
-            .cache
+            .anthropic
             .environment
             .get("LITELLM_REASONING_AUTO_SUMMARY")
             .map(String::as_str),

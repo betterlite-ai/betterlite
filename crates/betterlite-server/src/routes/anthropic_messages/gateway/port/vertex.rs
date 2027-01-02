@@ -90,14 +90,13 @@ async fn body(
     params: &PromptObject,
 ) -> Result<PromptObject, PortError> {
     let mut parent_keys = ModelCostKeys::default();
-    let resolution = super::super::host::resolution(&host.anthropic);
+    let resolution = host.anthropic.resolution();
     let catalogs = CatalogSources {
         patterns: &host.anthropic.patterns,
         runtime: &host.anthropic.source,
         packaged: &host.anthropic.packaged,
     };
-    let mut parent_environment =
-        super::super::host::capabilities(&host.anthropic, &mut parent_keys, &resolution);
+    let mut parent_environment = host.anthropic.capabilities(&mut parent_keys, &resolution);
     let mut capabilities = AnthropicCapabilities {
         environment: &mut parent_environment,
         catalogs: &catalogs,
@@ -105,8 +104,7 @@ async fn body(
         llm_provider: VERTEX_PROVIDER,
     };
     let mut override_keys = ModelCostKeys::default();
-    let mut override_environment =
-        super::super::host::capabilities(&host.anthropic, &mut override_keys, &resolution);
+    let mut override_environment = host.anthropic.capabilities(&mut override_keys, &resolution);
     let mut overrides = VertexBodyOverrides {
         environment: &mut override_environment,
         catalogs: &catalogs,
