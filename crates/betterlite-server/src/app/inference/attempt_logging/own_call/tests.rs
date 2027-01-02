@@ -82,9 +82,9 @@ pub(crate) fn cache_locally(state: &ServerState, routed: bool) {
     state.shared.cache_reinit.init_cache(&params).unwrap();
     if routed {
         let construction = RouterConstruction::default();
-        let router = &state.shared.router;
+        let handle = &state.shared.router;
         assert!(
-            router
+            handle
                 .install_from_config(&state.config, true, construction)
                 .unwrap()
         );

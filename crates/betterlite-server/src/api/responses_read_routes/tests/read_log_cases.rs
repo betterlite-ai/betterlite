@@ -367,9 +367,9 @@ async fn read_log_an_input_items_read_logs_the_answered_page() {
 }
 
 // one deployment whose first attempt answers 500 and whose retry serves the body, read under one call id
-async fn retried(method: Method, served: &str) -> ReadRun {
+async fn retried(method: Method, body: &str) -> ReadRun {
     let busy = reply("500 Internal Server Error", &JSON, PROVIDER_BUSY);
-    let upstream = serve_each(vec![busy, reply("200 OK", &JSON, served)]).unwrap();
+    let upstream = serve_each(vec![busy, reply("200 OK", &JSON, body)]).unwrap();
     let base = format!("http://{}/v1", upstream.address);
     let yaml = format!(
         "model_list:\n  - model_name: only-group\n    litellm_params: {{model: openai/only-model, api_base: '{base}', api_key: sk-only}}\n    model_info: {{id: dep-a}}\ngeneral_settings:\n  master_key: sk-master\nrouter_settings:\n  num_retries: 1\n  retry_after: 0\n"

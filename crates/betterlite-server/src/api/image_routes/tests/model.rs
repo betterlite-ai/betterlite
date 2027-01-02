@@ -2,7 +2,6 @@ use axum::body::Body;
 use axum::extract::Extension;
 use axum::http::Request;
 use tokio::net::TcpListener;
-use tokio_util::task::TaskTracker;
 
 use super::super::generation;
 use super::*;
@@ -105,7 +104,6 @@ async fn direct_rejected(fixture: &Fixture) {
     let response = Box::pin(generation::handle(
         &fixture.state,
         Some(Extension(caller())),
-        Extension(TaskTracker::new()),
         request,
         Some(String::from("https://evil.example/m")),
     ))
